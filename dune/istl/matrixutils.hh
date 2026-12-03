@@ -333,16 +333,23 @@ namespace Experimental {
       constexpr size_type ui_max = std::numeric_limits<size_type>::max();
       std::vector<size_type> coldims(A.M(), ui_max);
 
-      for (auto row=A.begin(); row!=A.end(); ++row)
+      for (auto row=A.begin(); row!=A.end(); ++row) {
+#ifdef DUNE_ISTL_WITH_CHECKING
+        std::optional<size_type> rdim;
+#endif
         for (auto col=row->begin(); col!=row->end(); ++col) {
           // only compute blocksizes we don't already have
           if (coldims[col.index()] == ui_max)
             coldims[col.index()] = block_dim::coldim(*col);
 #ifdef DUNE_ISTL_WITH_CHECKING
           else if (coldims[col.index()] != block_dim::coldim(*col))
-            DUNE_THROW(ISTLError, "Inconsistent block sizes in column "<<col.index());
+            DUNE_THROW(ISTLError, "Inconsistent block columns in column "<<col.index());
+          size_type r = block_dim::rowdim(*col);
+          if (rdim and *rdim != r)
+            DUNE_THROW(ISTLError, "Inconsistent block rows in row "<<row.index());
 #endif
         }
+      }
 
       auto handle_empty = [](size_type a, size_type b) {
         if (b == ui_max)
