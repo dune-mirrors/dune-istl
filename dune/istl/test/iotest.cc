@@ -121,24 +121,24 @@ int main(int argc, char** argv)
     Dune::Experimental::BCRSMatrix<double> matrix;
     setupLaplacian(matrix, 3);
     Dune::printmatrix(std::cout, matrix, "Experimental::BCRSMatrix<double>", "--");
-    // Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<double>", "--");
+    Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<double>", "--");
   }
   {
     Dune::Experimental::BCRSMatrix<Dune::FieldMatrix<double,1,1> > matrix;
     setupLaplacian(matrix, 3);
     Dune::printmatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,1,1> >", "--");
-    // Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,1,1> >", "--");
+    Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,1,1> >", "--");
   }
   {
     Dune::Experimental::BCRSMatrix<Dune::ScaledIdentityMatrix<double,1> > matrix;
     setupLaplacian(matrix, 3);
-    // Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<ScaledIdentityMatrix<double,1> >", "--");
+    Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<ScaledIdentityMatrix<double,1> >", "--");
   }
   {
     Dune::Experimental::BCRSMatrix<Dune::FieldMatrix<double,2,3> > matrix;
     setupLaplacian(matrix, 3);
     Dune::printmatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,2,3> >", "--");
-    // Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,2,3> >", "--");
+    Dune::printSparseMatrix(std::cout, matrix, "Experimental::BCRSMatrix<FieldMatrix<double,2,3> >", "--");
   }
 
 
