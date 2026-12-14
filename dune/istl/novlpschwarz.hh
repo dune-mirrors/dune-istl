@@ -11,6 +11,8 @@
 #include <sstream>
 
 #include <cmath>                // Yes, we do some math here
+#include <cstdint>
+#include <map>
 
 #include <dune/common/timer.hh>
 
@@ -129,7 +131,7 @@ namespace Dune {
       const PIS& pis=communication.indexSet();
       const RI& ri = communication.remoteIndices();
 
-      // at the beginning make a multimap "bordercontribution".
+      // at the beginning determine which entries of the copy rows contribute to Ax.
       // process has i and j as border dofs but is not the owner
       // => only contribute to Ax if i,j is in bordercontribution
       if (buildcomm) {
@@ -146,28 +148,26 @@ namespace Dune {
               mask[i->local().local()] = 2;
         }
 
-        for (MM::iterator iter = bordercontribution.begin();
-             iter != bordercontribution.end(); ++iter)
-          bordercontribution.erase(iter);
+        MM bordercontribution;
         std::map<int,int> owner; //key: local index i, value: process, that owns i
         RIMap rimap;
 
-        // for each local index make multimap rimap:
+        // for each local index of a copy row make multimap rimap:
         // key: local index i, data: pair of process that knows i and pointer to RI entry
-        for (RowIterator i = _A_->begin(); i != _A_->end(); ++i)
-          if (mask[i.index()] == 0)
-            for (RIIterator remote = ri.begin(); remote != ri.end(); ++remote) {
-              RIL& ril = *(remote->second.first);
-              for (RILIterator rindex = ril.begin(); rindex != ril.end(); ++rindex)
-                if (rindex->attribute() != OwnerOverlapCopyAttributeSet::overlap)
-                  if (rindex->localIndexPair().local().local() == i.index()) {
-                    rimap.insert
-                      (std::make_pair(i.index(),
-                                      std::pair<int,RILIterator>(remote->first, rindex)));
-                    if(rindex->attribute()==OwnerOverlapCopyAttributeSet::owner)
-                      owner.insert(std::make_pair(i.index(),remote->first));
-                  }
+        for (RIIterator remote = ri.begin(); remote != ri.end(); ++remote) {
+          RIL& ril = *(remote->second.first);
+          for (RILIterator rindex = ril.begin(); rindex != ril.end(); ++rindex) {
+            const std::size_t i = rindex->localIndexPair().local().local();
+            if (rindex->attribute() != OwnerOverlapCopyAttributeSet::overlap
+                && i < _A_->N() && mask[i] == 0) {
+              rimap.insert
+                (std::make_pair(static_cast<int>(i),
+                                std::pair<int,RILIterator>(remote->first, rindex)));
+              if(rindex->attribute()==OwnerOverlapCopyAttributeSet::owner)
+                owner.insert(std::make_pair(static_cast<int>(i),remote->first));
             }
+          }
+        }
 
         int iowner = 0;
         for (RowIterator i = _A_->begin(); i != _A_->end(); ++i) {
@@ -204,29 +204,56 @@ namespace Dune {
             }
           }
         }
+
+        // number of contributions of each entry of the copy rows, in the order of the product below,
+        // and whether a row of an owned dof has no column of an overlap dof
+        copyContribution.clear();
+        plainRow.assign(_A_->N(), false);
+        for (RowIterator i = _A_->begin(); i != _A_->end(); ++i) {
+          if (mask[i.index()] == 0) {
+            std::pair<MM::iterator, MM::iterator> itp = bordercontribution.equal_range(i.index());
+            for (ColIterator j = i->begin(); j != i->end(); ++j) {
+              std::uint8_t count = 0;
+              if (mask[j.index()] == 1)
+                count = 1;
+              else if (mask[j.index()] == 0)
+                for (MM::iterator it = itp.first; it != itp.second; ++it)
+                  if ((*it).second == (int)j.index())
+                    ++count;
+              copyContribution.push_back(count);
+            }
+          }
+          else if (mask[i.index()] == 1) {
+            bool plain = true;
+            for (ColIterator j = i->begin(); j != i->end(); ++j)
+              if (mask[j.index()] == 2)
+                plain = false;
+            plainRow[i.index()] = plain;
+          }
+        }
         buildcomm = false;
       }
 
       //compute alpha*A*x nonoverlapping case
+      std::size_t k = 0;
       for (RowIterator i = _A_->begin(); i != _A_->end(); ++i) {
-        if (mask[i.index()] == 0) {
+        const auto row = i.index();
+        auto& yi = y[row];
+        const ColIterator endj = i->end();
+        if (mask[row] == 0) {
           //dof doesn't belong to process but is border (not ghost)
-          for (ColIterator j = (*_A_)[i.index()].begin(); j != (*_A_)[i.index()].end(); ++j) {
-            if (mask[j.index()] == 1) //j is owner => then sum entries
-              Impl::asMatrix(*j).usmv(alpha,x[j.index()],y[i.index()]);
-            else if (mask[j.index()] == 0) {
-              std::pair<MM::iterator, MM::iterator> itp =
-                bordercontribution.equal_range(i.index());
-              for (MM::iterator it = itp.first; it != itp.second; ++it)
-                if ((*it).second == (int)j.index())
-                  Impl::asMatrix(*j).usmv(alpha,x[j.index()],y[i.index()]);
-            }
-          }
+          for (ColIterator j = i->begin(); j != endj; ++j, ++k)
+            for (std::uint8_t c = 0; c < copyContribution[k]; ++c)
+              Impl::asMatrix(*j).usmv(alpha,x[j.index()],yi);
         }
-        else if (mask[i.index()] == 1) {
-          for (ColIterator j = (*_A_)[i.index()].begin(); j != (*_A_)[i.index()].end(); ++j)
-            if (mask[j.index()] != 2)
-              Impl::asMatrix(*j).usmv(alpha,x[j.index()],y[i.index()]);
+        else if (mask[row] == 1) {
+          if (plainRow[row])
+            for (ColIterator j = i->begin(); j != endj; ++j)
+              Impl::asMatrix(*j).usmv(alpha,x[j.index()],yi);
+          else
+            for (ColIterator j = i->begin(); j != endj; ++j)
+              if (mask[j.index()] != 2)
+                Impl::asMatrix(*j).usmv(alpha,x[j.index()],yi);
         }
       }
     }
@@ -247,7 +274,8 @@ namespace Dune {
     const communication_type& communication;
     mutable bool buildcomm;
     mutable std::vector<double> mask;
-    mutable std::multimap<int,int>  bordercontribution;
+    mutable std::vector<std::uint8_t> copyContribution;
+    mutable std::vector<std::uint8_t> plainRow;
   };
 
   /** @} */
