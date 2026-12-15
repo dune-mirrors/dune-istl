@@ -5,6 +5,9 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 # Master (will become release 2.12)
 
+- Fix the size passed to the allocator when freeing `BCRSMatrix` rows that were allocated
+  one by one (row-wise build without preset `nnz`).
+
 - SuperLU and UMFPack now accept optional domain and range vector template arguments,
   defaulting to types deduced from the matrix.
 
