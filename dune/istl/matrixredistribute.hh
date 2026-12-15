@@ -691,13 +691,11 @@ namespace Dune
 
     // build copy to owner interface to get missing matrix values for novlp case
     if (SolverCategory::category(origComm) == SolverCategory::nonoverlapping) {
-      RemoteIndices<IndexSet> *ris = new RemoteIndices<IndexSet>(origComm.indexSet(),
-                                                                 newComm.indexSet(),
-                                                                 origComm.communicator());
-      ris->template rebuild<true>();
+      RemoteIndices<IndexSet> ris(origComm.indexSet(), newComm.indexSet(), origComm.communicator());
+      ris.template rebuild<true>();
 
       ri.getInterface().free();
-      ri.getInterface().build(*ris,copyflags,ownerflags);
+      ri.getInterface().build(ris,copyflags,ownerflags);
 
       // get copy rowsizes
       CommMatrixRowSize<M,RI> commRowSize_copy(origMatrix, ri);
