@@ -5,6 +5,9 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 # Master (will become release 2.12)
 
+- Fix the traversal index of `VariableBlockVector::end()`, which was always `0` instead
+  of `size()`, and remove the `VariableBlockVector::rend() const` that did not compile.
+
 - Fix the size passed to the allocator when freeing `BCRSMatrix` rows that were allocated
   one by one (row-wise build without preset `nnz`).
 
@@ -26,6 +29,10 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 - Fix handling of reduction in GMRes implementations
 
 ## Deprecations and removals
+
+- Deprecate `VariableBlockVector::beforeBegin()` and `VariableBlockVector::beforeEnd()`.
+  `beforeBegin()` decrements a `std::vector` iterator past its beginning, which is
+  undefined behavior. Use `std::reverse_iterator` over `[begin(), end())` instead.
 
 - The solvers provide two apply methods. Only the `apply(x,y,res)` variant
   needs to be implemented, the `apply(x,y,reduction,res)` is implemented
