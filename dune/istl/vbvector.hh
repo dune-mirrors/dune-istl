@@ -422,21 +422,28 @@ namespace Dune {
     //! end Iterator
     Iterator end ()
     {
-      return Iterator{block.end()};
+      return Iterator{block.end(), static_cast<typename Iterator::size_type>(block.size())};
     }
 
     //! @returns an iterator that is positioned before
     //! the end iterator of the vector, i.e. at the last entry.
+    //! \deprecated The (beforeBegin(), beforeEnd()] range idiom is deprecated.
+    //!             Use reverse iterators over [begin(), end()) instead.
+    [[deprecated("Use std::make_reverse_iterator(end()) instead. Will be removed after Dune 2.12.")]]
     Iterator beforeEnd ()
     {
-      return Iterator{--block.end()};
+      return --end();
     }
 
     //! @returns an iterator that is positioned before
     //! the first entry of the vector.
+    //! \deprecated Decrementing past begin() is undefined behavior for the
+    //!             underlying std::vector iterator. Use reverse iterators
+    //!             over [begin(), end()) instead.
+    [[deprecated("Use std::make_reverse_iterator(begin()) instead. Will be removed after Dune 2.12.")]]
     Iterator beforeBegin ()
     {
-      return Iterator{--block.begin()};
+      return --begin();
     }
 
     /** \brief Export the iterator type using std naming rules */
@@ -457,27 +464,28 @@ namespace Dune {
     //! end ConstIterator
     ConstIterator end () const
     {
-      return ConstIterator{block.end()};
+      return ConstIterator{block.end(), static_cast<typename ConstIterator::size_type>(block.size())};
     }
 
     //! @returns an iterator that is positioned before
     //! the end iterator of the vector. i.e. at the last element.
+    //! \deprecated The (beforeBegin(), beforeEnd()] range idiom is deprecated.
+    //!             Use reverse iterators over [begin(), end()) instead.
+    [[deprecated("Use std::make_reverse_iterator(end()) instead. Will be removed after Dune 2.12.")]]
     ConstIterator beforeEnd () const
     {
-      return ConstIterator{--block.end()};
+      return --end();
     }
 
     //! @returns an iterator that is positioned before
     //! the first entry of the vector.
+    //! \deprecated Decrementing past begin() is undefined behavior for the
+    //!             underlying std::vector iterator. Use reverse iterators
+    //!             over [begin(), end()) instead.
+    [[deprecated("Use std::make_reverse_iterator(begin()) instead. Will be removed after Dune 2.12.")]]
     ConstIterator beforeBegin () const
     {
-      return ConstIterator{--block.begin()};
-    }
-
-    //! end ConstIterator
-    ConstIterator rend () const
-    {
-      return ConstIterator{block.rend()};
+      return --begin();
     }
 
     //! random access returning iterator (end if not contained)

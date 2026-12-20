@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 // -*- tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 // vi: set et ts=4 sw=2 sts=2:
+#include <iterator>
+#include <utility>
+
 #include <dune/istl/vbvector.hh>
 #include <dune/common/fvector.hh>
 #include <dune/common/typetraits.hh>
@@ -90,6 +93,31 @@ int main()
   auto v6 = std::move(v4);
   suite.check(v6.size()==20, "Check size of moved-constructed object");
   suite.check(v6[0].size() == 8, "Check if blocksize of move constructed vector survived");
+
+  // check the traversal index of the iterators, in particular of end()
+  {
+    auto checkIndices = [&](auto&& v)
+    {
+      using SizeType = typename std::decay_t<decltype(v.begin())>::size_type;
+      const auto n = SizeType(v.size());
+      suite.check(v.begin().index() == 0, "begin().index() == 0");
+      suite.check(v.end().index() == n, "end().index() == size()")
+        << "end().index() is " << v.end().index() << ", expected " << n;
+      suite.check(std::prev(v.end()).index() == n-1, "prev(end()).index() == size()-1");
+
+      SizeType expected = 0;
+      for (auto it = v.begin(); it != v.end(); ++it, ++expected)
+        suite.check(it.index() == expected, "index in forward traversal");
+
+      // backward traversal with reverse iterators
+      expected = n-1;
+      for (auto it = std::make_reverse_iterator(v.end()); it != std::make_reverse_iterator(v.begin()); ++it, --expected)
+        suite.check(std::prev(it.base()).index() == expected, "index in backward traversal");
+      suite.check(expected == -1, "number of entries in backward traversal");
+    };
+    checkIndices(v5);
+    checkIndices(std::as_const(v5));
+  }
 
   return suite.exit();
 }
