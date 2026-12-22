@@ -269,7 +269,7 @@ namespace MatrixImp
         i = 0;
       }
 
-      Iterator (Iterator& other) = default;
+      Iterator (const Iterator& other) = default;
       Iterator (Iterator&& other) = default;
 
       //! constructor
@@ -288,7 +288,7 @@ namespace MatrixImp
       }
 
       /** \brief Copy assignment */
-      Iterator& operator=(Iterator& other)
+      Iterator& operator=(const Iterator& other)
       {
         i = other.i;
         // Do NOT use window_.operator=, because that copies the window content, not just the window!
@@ -296,20 +296,47 @@ namespace MatrixImp
         return *this;
       }
 
+      //! Advance iterator n times
+      Iterator operator+(std::ptrdiff_t n) const
+      {
+        Iterator tmp;
+        tmp.i = i+n;
+        tmp.window_.set(window_.getsize(), window_.getptr()+n*window_.getsize());
+        return tmp;
+      }
+
       //! prefix increment
       Iterator& operator++()
       {
-        ++i;
-        window_.setptr(window_.getptr()+window_.getsize());
-        return *this;
+        return *this = (*this + 1);
+      }
+
+      //! postfix increment
+      Iterator operator++(int)
+      {
+          auto tmp = *this;
+          ++*this;
+          return tmp;
+      }
+
+      //! Advance iterator -n times
+      Iterator operator-(std::ptrdiff_t n) const
+      {
+        return this->operator+(-n);
       }
 
       //! prefix decrement
       Iterator& operator--()
       {
-        --i;
-        window_.setptr(window_.getptr()-window_.getsize());
-        return *this;
+        return *this = (*this - 1);
+      }
+
+      // postfix decrement
+      Iterator operator--(int)
+      {
+          auto tmp = *this;
+          --*this;
+          return tmp;
       }
 
       //! equality
@@ -421,7 +448,12 @@ namespace MatrixImp
       : i(it.i), window_(it.window_.getptr(),it.window_.getsize())
       {}
 
-      ConstIterator& operator=(Iterator&& other)
+      //! constructor from non_const iterator
+      ConstIterator (const ConstIterator& it)
+      : i(it.i), window_(it.window_.getptr(),it.window_.getsize())
+      {}
+
+      ConstIterator& operator=(const Iterator& other)
       {
         i = other.i;
         // Do NOT use window_.operator=, because that copies the window content, not just the window!
@@ -429,28 +461,56 @@ namespace MatrixImp
         return *this;
       }
 
-      ConstIterator& operator=(Iterator& other)
+      /** \brief Copy assignment */
+      ConstIterator& operator=(const ConstIterator& other)
       {
         i = other.i;
         // Do NOT use window_.operator=, because that copies the window content, not just the window!
         window_.set(other.window_.getsize(),other.window_.getptr());
         return *this;
+      }
+
+      //! Advance iterator n times
+      ConstIterator operator+(std::ptrdiff_t n) const
+      {
+        ConstIterator tmp;
+        tmp.i = i+n;
+        tmp.window_.set(window_.getsize(), window_.getptr()+n*window_.getsize());
+        return tmp;
       }
 
       //! prefix increment
       ConstIterator& operator++()
       {
-        ++i;
-        window_.setptr(window_.getptr()+window_.getsize());
-        return *this;
+        return *this = (*this + 1);
+      }
+
+      //! postfix increment
+      ConstIterator operator++(int)
+      {
+          auto tmp = *this;
+          ++*this;
+          return tmp;
+      }
+
+      //! Advance iterator -n times
+      ConstIterator operator-(std::ptrdiff_t n) const
+      {
+        return this->operator+(-n);
       }
 
       //! prefix decrement
       ConstIterator& operator--()
       {
-        --i;
-        window_.setptr(window_.getptr()-window_.getsize());
-        return *this;
+        return *this = (*this - 1);
+      }
+
+      // postfix decrement
+      ConstIterator operator--(int)
+      {
+          auto tmp = *this;
+          --*this;
+          return tmp;
       }
 
       //! equality
