@@ -275,6 +275,85 @@ namespace Dune {
     {
       s<<innerMatrixElement[innerrow][innercol]<<" ";
     }
+
+    template<class Matrix>
+    void printSparseMatrix(std::ostream& s,
+                          const Matrix& mat,
+                          std::string title, std::string rowtext,
+                          int width=3, int precision=2)
+    {
+      using InnerMatrixType = typename Matrix::block_type;
+      // remember old flags
+      std::ios_base::fmtflags oldflags = s.flags();
+      // set the output format
+      s.setf(std::ios_base::scientific, std::ios_base::floatfield);
+      int oldprec = s.precision();
+      s.precision(precision);
+      // print title
+      s << title
+        << " [n=" << mat.N()
+        << ",m=" << mat.M()
+        << ",rowdim=" << MatrixDimension<Matrix>::rowdim(mat)
+        << ",coldim=" << MatrixDimension<Matrix>::coldim(mat)
+        << "]" << std::endl;
+
+      typedef typename Matrix::ConstRowIterator Row;
+
+      constexpr int n = std::decay_t<decltype(Impl::asMatrix(std::declval<InnerMatrixType>()))>::rows;
+      constexpr int m = std::decay_t<decltype(Impl::asMatrix(std::declval<InnerMatrixType>()))>::cols;
+      for(Row row=mat.begin(); row != mat.end(); ++row) {
+        int skipcols=0;
+        bool reachedEnd=false;
+
+        while(!reachedEnd) {
+          for(int innerrow=0; innerrow<n; ++innerrow) {
+            int count=0;
+            typedef typename Matrix::ConstColIterator Col;
+            Col col=row->begin();
+            for(; col != row->end(); ++col,++count) {
+              if(count<skipcols)
+                continue;
+              if(count>=skipcols+width)
+                break;
+              if(innerrow==0) {
+                if(count==skipcols) {
+                  s << rowtext;           // start a new row
+                  s << " ";               // space in front of each entry
+                  s.width(4);             // set width for counter
+                  s << row.index()<<": "; // number of first entry in a line
+                }
+                s.width(4);
+                s<<col.index()<<": |";
+              } else {
+                if(count==skipcols) {
+                  for(typename std::string::size_type i=0; i < rowtext.length(); i++)
+                    s<<" ";
+                  s<<"       ";
+                }
+                s<<"      |";
+              }
+              for(int innercol=0; innercol < m; ++innercol) {
+                s.width(9);
+                Impl::printInnerMatrixElement(s,*col,innerrow,innercol);
+              }
+
+              s<<"|";
+            }
+            if(innerrow==n-1 && col==row->end())
+              reachedEnd = true;
+            else
+              s << std::endl;
+          }
+          skipcols += width;
+          s << std::endl;
+        }
+        s << std::endl;
+      }
+
+      // reset the output format
+      s.flags(oldflags);
+      s.precision(oldprec);
+    }
   }
 
   /**
@@ -298,84 +377,45 @@ namespace Dune {
    * @param width The number of nonzero blocks to print in one line.
    * @param precision The precision to use when printing the numbers.
    */
-  template<class A, class InnerMatrixType>
+  template<class B, class A>
   void printSparseMatrix(std::ostream& s,
-                         const BCRSMatrix<InnerMatrixType,A>& mat,
-                         std::string title, std::string rowtext,
-                         int width=3, int precision=2)
+                        const BCRSMatrix<B,A>& mat,
+                        std::string title, std::string rowtext,
+                        int width=3, int precision=2)
   {
-    typedef BCRSMatrix<InnerMatrixType,A> Matrix;
-    // remember old flags
-    std::ios_base::fmtflags oldflags = s.flags();
-    // set the output format
-    s.setf(std::ios_base::scientific, std::ios_base::floatfield);
-    int oldprec = s.precision();
-    s.precision(precision);
-    // print title
-    s << title
-      << " [n=" << mat.N()
-      << ",m=" << mat.M()
-      << ",rowdim=" << MatrixDimension<Matrix>::rowdim(mat)
-      << ",coldim=" << MatrixDimension<Matrix>::coldim(mat)
-      << "]" << std::endl;
-
-    typedef typename Matrix::ConstRowIterator Row;
-
-    constexpr int n = std::decay_t<decltype(Impl::asMatrix(std::declval<InnerMatrixType>()))>::rows;
-    constexpr int m = std::decay_t<decltype(Impl::asMatrix(std::declval<InnerMatrixType>()))>::cols;
-    for(Row row=mat.begin(); row != mat.end(); ++row) {
-      int skipcols=0;
-      bool reachedEnd=false;
-
-      while(!reachedEnd) {
-        for(int innerrow=0; innerrow<n; ++innerrow) {
-          int count=0;
-          typedef typename Matrix::ConstColIterator Col;
-          Col col=row->begin();
-          for(; col != row->end(); ++col,++count) {
-            if(count<skipcols)
-              continue;
-            if(count>=skipcols+width)
-              break;
-            if(innerrow==0) {
-              if(count==skipcols) {
-                s << rowtext;           // start a new row
-                s << " ";               // space in front of each entry
-                s.width(4);             // set width for counter
-                s << row.index()<<": "; // number of first entry in a line
-              }
-              s.width(4);
-              s<<col.index()<<": |";
-            } else {
-              if(count==skipcols) {
-                for(typename std::string::size_type i=0; i < rowtext.length(); i++)
-                  s<<" ";
-                s<<"       ";
-              }
-              s<<"      |";
-            }
-            for(int innercol=0; innercol < m; ++innercol) {
-              s.width(9);
-              Impl::printInnerMatrixElement(s,*col,innerrow,innercol);
-            }
-
-            s<<"|";
-          }
-          if(innerrow==n-1 && col==row->end())
-            reachedEnd = true;
-          else
-            s << std::endl;
-        }
-        skipcols += width;
-        s << std::endl;
-      }
-      s << std::endl;
-    }
-
-    // reset the output format
-    s.flags(oldflags);
-    s.precision(oldprec);
+    Impl::printSparseMatrix(s, mat, title, rowtext, width, precision);
   }
+
+  /**
+   * \brief Prints a Experimental::BCRSMatrix with fixed sized blocks.
+   *
+   * \code
+   * #include <dune/istl/io.hh>
+   * \endcode
+   *
+   * Only the nonzero entries will be printed as matrix blocks
+   * together with their
+   * corresponding column index and all others will be omitted.
+   *
+   * This might be preferable over printmatrix in the case of big
+   * sparse matrices with nonscalar blocks.
+   *
+   * @param s The ostream to print to.
+   * @param mat The matrix to print.
+   * @param title The title for the matrix.
+   * @param rowtext The text to prepend to each print out of a matrix row.
+   * @param width The number of nonzero blocks to print in one line.
+   * @param precision The precision to use when printing the numbers.
+   */
+  template<class B, class I, class A>
+  void printSparseMatrix(std::ostream& s,
+                        const Experimental::BCRSMatrix<B,I,A>& mat,
+                        std::string title, std::string rowtext,
+                        int width=3, int precision=2)
+  {
+    Impl::printSparseMatrix(s, mat, title, rowtext, width, precision);
+  }
+  
 
   namespace
   {
