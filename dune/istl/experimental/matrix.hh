@@ -417,11 +417,10 @@ namespace Dune::Experimental
 
   template <class B, class P, class A>
   Matrix<B, P, A>::Matrix(Matrix &&other)
-    : MatrixView<B*, P>(nullptr, nullptr)
+    : MatrixView<B*, P>(other.blockIter(), other.patternPtr())
+    , pattern_(std::move(other.pattern_))
+    , alloc_(std::move(other.alloc_)) // allocators may not be assignable
   {
-    alloc_ = std::move(other.alloc_);
-    pattern_ = std::move(other.pattern_);
-    resetView(other.blockIter(), other.patternPtr());
     other.resetView(nullptr, nullptr);
   }
 

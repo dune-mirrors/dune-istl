@@ -91,6 +91,9 @@ struct CheckingAllocator
 
   CheckingAllocator() = default;
   explicit CheckingAllocator(int id_) : id(id_) {}
+  CheckingAllocator(const CheckingAllocator&) = default;
+  // Allocators that do not propagate need not be assignable, e.g., std::pmr::polymorphic_allocator
+  CheckingAllocator& operator=(const CheckingAllocator&) = delete;
   template<class U>
   CheckingAllocator(const CheckingAllocator<U>& other) noexcept : id(other.id) {}
 

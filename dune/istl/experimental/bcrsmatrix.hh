@@ -104,7 +104,7 @@ class BCRSMatrix : public Matrix<B, SparseIndexRanges<I, typename std::allocator
       using rebound_alloc_type = typename std::allocator_traits<A>::template rebind_alloc<T>;
       rebound_alloc_type rebound_alloc(alloc_);
       using rebound_alloc_traits = typename std::allocator_traits<rebound_alloc_type>;
-      rebound_alloc_traits::destroy(rebound_alloc, builder);
+      std::destroy_at(builder); // not constructed with the allocator traits, see setSize
       rebound_alloc_traits::deallocate(rebound_alloc, builder, 1);
     }
     DUNE_NO_UNIQUE_ADDRESS A alloc_;
@@ -330,7 +330,9 @@ public:
     using std::swap;
     swap(static_cast<BaseMatrix&>(*this),
          static_cast<BaseMatrix&>(other));
-    swap(builder_, other.builder_);
+    BuilderVariant tmp = std::move(builder_);
+    moveBuilder(builder_, other.builder_);
+    moveBuilder(other.builder_, tmp);
   }
 
   //! Swap the contents of two matrices, respecting allocator propagation rules.
@@ -462,6 +464,16 @@ public:
   CompressionStatistics compress();
 
 private:
+  //! Move the builder and its allocator. Unlike the assignment of the variant, this does not assign the allocator
+  //! in the deleter, which some allocators do not support, e.g., std::pmr::polymorphic_allocator.
+  static void moveBuilder(BuilderVariant& target, BuilderVariant& source)
+  {
+    assert(&target != &source);
+    std::visit([&]<class T>(T& builder) {
+      target.template emplace<T>(std::move(builder));
+    }, source);
+  }
+
   template<class Builder>
   static Builder& getBuilder(BuilderVariant& builder,
                              std::string_view build_mode_name)
@@ -555,7 +567,7 @@ BCRSMatrix<B, I, A>::BCRSMatrix(BCRSMatrix&& other,
                                   const allocator_type& allocator)
   : BaseMatrix(std::move(other), allocator)
 {
-  builder_ = std::move(other.builder_);
+  moveBuilder(builder_, other.builder_);
 }
 
 template<class B, class I, class A>
@@ -565,14 +577,12 @@ BCRSMatrix<B, I, A>::setBuildMode(BuildMode bm)
   *this = BCRSMatrix(get_allocator());
   switch (bm) {
     case BuildMode::row_wise:
-      builder_ =
-        std::unique_ptr<SequencedPatternBuilder, AllocDeleter>(
-          nullptr, AllocDeleter{ get_allocator() });
+      builder_.template emplace<std::unique_ptr<SequencedPatternBuilder, AllocDeleter>>(
+        nullptr, AllocDeleter{ get_allocator() });
       break;
     case BuildMode::implicit: // same as BuildMode::random
-      builder_ =
-        std::unique_ptr<UnsequencedPatternBuilder, AllocDeleter>(
-          nullptr, AllocDeleter{ get_allocator() });
+      builder_.template emplace<std::unique_ptr<UnsequencedPatternBuilder, AllocDeleter>>(
+        nullptr, AllocDeleter{ get_allocator() });
       break;
     case BuildMode::unknown:
       builder_ = std::monostate{};
@@ -614,8 +624,10 @@ BCRSMatrix<B, I, A>::setSize(size_type rows, size_type cols, size_type nnz)
         builder.reset(); // release a previous builder first, as it may be large
         Builder* new_builder = builder_alloc_traits::allocate(builder_alloc, 1);
         try {
-          builder_alloc_traits::construct(
-            builder_alloc, new_builder, rows, cols, avg, void_alloc_type(get_allocator()));
+          // Pass the allocator to the builder exactly once: with the allocator traits, some allocators, e.g.,
+          // std::pmr::polymorphic_allocator, would add themselves as another argument.
+          // Equivalent to std::uninitialized_construct_using_allocator, which libc++ < 16 does not provide.
+          std::construct_at(new_builder, rows, cols, avg, void_alloc_type(get_allocator()));
         } catch (...) {
           builder_alloc_traits::deallocate(builder_alloc, new_builder, 1);
           throw;
@@ -794,7 +806,7 @@ BCRSMatrix<B, I, A>::operator=(BCRSMatrix&& other)
 {
   if (this != &other) {
     static_cast<BaseMatrix&>(*this) = std::move(other);
-    builder_ = std::move(other.builder_);
+    moveBuilder(builder_, other.builder_);
   }
   return *this;
 }

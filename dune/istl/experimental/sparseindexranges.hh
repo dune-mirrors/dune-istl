@@ -2372,6 +2372,14 @@ namespace Impl
 
 } // namespace Dune::Experimental
 
+// The index ranges have an allocator_type, but no constructors that take an allocator: they get it from the builder or
+// from the object they are moved from. Hence, opt out of uses-allocator construction, where allocators such as
+// std::pmr::polymorphic_allocator pass themselves as an extra last argument.
+template <class I, class A, class Alloc>
+struct std::uses_allocator<Dune::Experimental::SparseIndexRanges<I,A>, Alloc> : std::false_type {};
+template <class A, class Alloc>
+struct std::uses_allocator<Dune::Experimental::CompressedSparseIndexRanges<A>, Alloc> : std::false_type {};
+
 // Opt-in to std::ranges::borrowed_range for any type derived from Impl::SparseIndexRangesBase.
 template <std::derived_from<Dune::Experimental::Impl::SparseIndexRangesBase> T>
 constexpr bool std::ranges::enable_borrowed_range<T> = true;

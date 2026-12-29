@@ -22,6 +22,12 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <version>
+
+// not available in older versions of libc++
+#if __cpp_lib_memory_resource
+#include <memory_resource>
+#endif
 
 
 using namespace Dune;
@@ -280,6 +286,28 @@ int main(int argc, char** argv)
   }
   ret += testBuilderStorage();
   ret += testAllocatorPropagation();
+
+#if __cpp_lib_memory_resource
+  // This allocator cannot be assigned, and constructs objects with itself as an extra argument if they support it
+  {
+    using Matrix = Experimental::BCRSMatrix<double, uint_least32_t, std::pmr::polymorphic_allocator<double>>;
+    std::pmr::monotonic_buffer_resource resource;
+    ret += testBCRSMatrix<Matrix, BlockVector<double>>(size, &resource);
+
+    Dune::TestSuite test("BCRSMatrix with std::pmr::polymorphic_allocator");
+    Matrix matrix(2, 2, 2, Matrix::implicit, &resource);
+    matrix.entry(0, 1);
+    matrix.compress();
+    Matrix moved(std::move(matrix));
+    test.check(moved.nonzeroes() == 1 && moved.get_allocator().resource() == &resource, "move keeps the memory resource");
+    Matrix other(2, 2, 2, Matrix::row_wise, &resource);
+    swap(moved, other);
+    test.check(other.nonzeroes() == 1 && moved.buildMode() == Matrix::row_wise, "swap exchanges matrices and builders");
+    moved = std::move(other);
+    test.check(moved.nonzeroes() == 1 && moved.buildMode() == Matrix::unknown, "move assignment replaces the builder");
+    ret += test.exit();
+  }
+#endif
 
   // Dimension-sensitive check: non-square matrix catches swapped domain/range arguments.
   {
