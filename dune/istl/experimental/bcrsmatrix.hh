@@ -438,10 +438,14 @@ public:
 
   private:
     friend class BCRSMatrix;
+
+    //! Build the pattern and allocate the blocks of the matrix if this is the end iterator.
+    void finalizeAtEnd();
+
     BCRSMatrix* matrix_;
   };
 
-  //! Begin row-wise construction.
+  //! Begin row-wise construction. A matrix without rows is finalized directly.
   CreateIterator createbegin();
 
   //! End sentinel for row-wise construction.
@@ -679,6 +683,7 @@ BCRSMatrix<B, I, A>::CreateIterator::CreateIterator(Base&& pattern_builder,
   : Base(std::move(pattern_builder))
   , matrix_(sm)
 {
+  finalizeAtEnd(); // a matrix without rows never reaches operator++
 }
 
 template<class B, class I, class A>
@@ -706,6 +711,14 @@ auto
 BCRSMatrix<B, I, A>::CreateIterator::operator++() -> CreateIterator&
 {
   Base::operator++();
+  finalizeAtEnd();
+  return *this;
+}
+
+template<class B, class I, class A>
+void
+BCRSMatrix<B, I, A>::CreateIterator::finalizeAtEnd()
+{
   assert(matrix_);
   if (*this == EndSentinel()) {
     // build pattern and allocate data when we have reached the end of the index
@@ -718,7 +731,6 @@ BCRSMatrix<B, I, A>::CreateIterator::operator++() -> CreateIterator&
     *matrix_ = BaseMatrix(std::move(pt), matrix_->get_allocator());
     matrix_->builder_ = std::monostate{};
   }
-  return *this;
 }
 
 template<class B, class I, class A>

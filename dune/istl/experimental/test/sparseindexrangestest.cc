@@ -503,6 +503,24 @@ void runBuilderBehaviorTests(Dune::TestSuite& test,
   test.check(row2sum == 7, prefix + ": for_each() visits all row entries");
 }
 
+//! Without index sets, e.g., for a matrix without rows, there is nothing to iterate over
+template<class IndexRanges>
+void testNoIndexSets(Dune::TestSuite& test, const std::string& prefix)
+{
+  using namespace Dune::Experimental;
+  using Alloc = typename IndexRanges::allocator_type;
+  for (std::size_t avg : {0, 4}) {
+    SequencedSparseIndexRangeBuilder<Alloc> builder(0, 6, avg, Alloc(1));
+    std::size_t iterations = 0;
+    for (auto it = builder.begin(); it != builder.end(); ++it)
+      ++iterations;
+    test.check(iterations == 0, prefix + ", no index sets: the sequenced builder has nothing to build");
+    const IndexRanges pattern(std::move(builder));
+    test.check(pattern.size() == 0 && pattern.count() == 0, prefix + ", no index sets: the pattern is empty");
+  }
+  Test::checkAllReleased(test, prefix + ", no index sets", 1);
+}
+
 template<class IndexRanges>
 void runRandomCompressionCase(Dune::TestSuite& test,
                               const std::string& caseName,
@@ -652,12 +670,14 @@ int main()
     testBuilderStorage<Ranges>(test, "SparseIndexRanges");
     testMoveAndSwap<Ranges>(test, "SparseIndexRanges");
     testFailedAllocations<Ranges>(test, "SparseIndexRanges");
+    testNoIndexSets<Ranges>(test, "SparseIndexRanges");
   }
   {
     using Ranges = CompressedSparseIndexRanges<Test::CheckingAllocator<std::uint_least32_t>>;
     testBuilderStorage<Ranges>(test, "CompressedSparseIndexRanges");
     testMoveAndSwap<Ranges>(test, "CompressedSparseIndexRanges");
     testFailedAllocations<Ranges>(test, "CompressedSparseIndexRanges");
+    testNoIndexSets<Ranges>(test, "CompressedSparseIndexRanges");
   }
 
   {

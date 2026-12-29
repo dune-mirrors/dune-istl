@@ -566,6 +566,18 @@ int main(int argc, char** argv)
     mat.setBuildMode(Matrix::row_wise);
     mat.setSize(0, 0, 0);
 
+    // Without rows there is nothing to iterate over, but the build must be finalized.
+    for (std::size_t nnz : {0, 4}) {
+      Matrix noRows(0, 5, nnz, Matrix::row_wise);
+      std::size_t iterations = 0;
+      for (auto row = noRows.createbegin(); row != noRows.createend(); ++row)
+        ++iterations;
+      if (iterations != 0 || noRows.N() != 0 || noRows.M() != 5 || noRows.nonzeroes() != 0 || noRows.buildMode() != Matrix::unknown) {
+        std::cerr << "ERROR: row-wise build without rows must give a finalized matrix" << std::endl;
+        ++ret;
+      }
+    }
+
     // Finalizing a build must keep matrix data and reset build mode to unknown.
     mat.setBuildMode(Matrix::implicit);
     mat.setSize(2, 2, 2);

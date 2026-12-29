@@ -2185,7 +2185,7 @@ namespace Impl
     : builder_{builder}
     , i_{0}
     , is_count_{0}
-    , stage_{Stage::BuildingIndexRanges}
+    , stage_{builder->size_ > 0 ? Stage::BuildingIndexRanges : Stage::Built} // without index sets, begin() == end()
   {
     assert(builder_->stage_ == Stage::Allocated && "IndexRangeBuilder can only be created once");
     builder_->stage_ = stage_;
