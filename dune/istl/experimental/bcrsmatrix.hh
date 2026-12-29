@@ -211,15 +211,26 @@ public:
   using BaseMatrix::get_allocator;
 
   //! Construct an BCRSMatrix from another Matrix.
-  BCRSMatrix(const BaseMatrix& other,
-              const allocator_type& allocator = allocator_type())
+  BCRSMatrix(const BaseMatrix& other)
+    : BaseMatrix(other)
+  {
+  }
+
+  //! Construct an BCRSMatrix from another Matrix, using the given allocator.
+  BCRSMatrix(const BaseMatrix& other, const allocator_type& allocator)
     : BaseMatrix(other, allocator)
   {
   }
 
-  //! Move-construct an BCRSMatrix from another Matrix.
-  BCRSMatrix(BaseMatrix&& other,
-              const allocator_type& allocator = allocator_type())
+  //! Move-construct an BCRSMatrix from another Matrix, taking over its allocator and storage.
+  BCRSMatrix(BaseMatrix&& other)
+    : BaseMatrix(std::move(other))
+  {
+  }
+
+  //! Move-construct an BCRSMatrix from another Matrix, using the given allocator.
+  //! If allocators differ, block values are moved into fresh storage.
+  BCRSMatrix(BaseMatrix&& other, const allocator_type& allocator)
     : BaseMatrix(std::move(other), allocator)
   {
   }
@@ -230,15 +241,30 @@ public:
    * \warning Internal pattern builders are not copied, so the
    * resulting matrix is not in a build stage even if the source matrix is.
    *
+   * The allocator is obtained from the one of \p other with
+   * std::allocator_traits::select_on_container_copy_construction.
+   *
+   * \param other The matrix to copy from.
+   */
+  BCRSMatrix(const BCRSMatrix& other);
+
+  /**
+   * \brief Copy-construct an BCRSMatrix from another matrix, using the given allocator.
+   *
+   * \warning Internal pattern builders are not copied, so the
+   * resulting matrix is not in a build stage even if the source matrix is.
+   *
    * \param other The matrix to copy from.
    * \param allocator The allocator to use for memory management.
    */
-  BCRSMatrix(const BCRSMatrix& other,
-              const allocator_type& allocator = allocator_type());
-  //! Move-construct a matrix, optionally rebinding it to a different allocator.
-  //! If allocators differ, block values may be moved into fresh storage.
-  BCRSMatrix(BCRSMatrix&& other,
-              const allocator_type& allocator = allocator_type());
+  BCRSMatrix(const BCRSMatrix& other, const allocator_type& allocator);
+
+  //! Move-construct a matrix, taking over the allocator, the storage and any unfinished build.
+  BCRSMatrix(BCRSMatrix&& other) = default;
+
+  //! Move-construct a matrix, using the given allocator.
+  //! If allocators differ, block values are moved into fresh storage.
+  BCRSMatrix(BCRSMatrix&& other, const allocator_type& allocator);
 
   /**
    * \brief Copy-assign an BCRSMatrix from another matrix.
@@ -507,6 +533,12 @@ BCRSMatrix<B, I, A>::BCRSMatrix(size_type n,
                 static_cast<size_type>((avg * n) * overflowRatio),
                 bm,
                 allocator)
+{
+}
+
+template<class B, class I, class A>
+BCRSMatrix<B, I, A>::BCRSMatrix(const BCRSMatrix& other)
+  : BaseMatrix(other)
 {
 }
 
