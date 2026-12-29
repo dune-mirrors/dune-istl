@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <set>
 #include <string>
@@ -32,10 +33,13 @@ struct AllocationRecord
   static inline std::map<void*, Allocation> allocations; // not yet released
   static inline std::set<int> ids; // of all allocators that allocated, also if already released
   static inline int errors = 0;
+  static inline std::optional<int> budget; // if set, number of allocations until they fail
 
   template<class T>
   static T* allocate(std::size_t n, int id)
   {
+    if (budget && (*budget)-- <= 0)
+      throw std::bad_alloc();
     T* ptr = std::allocator<T>{}.allocate(n);
     allocations[ptr] = {n * sizeof(T), id};
     ids.insert(id);
@@ -122,6 +126,30 @@ inline void checkAllReleased(Dune::TestSuite& test, const std::string& name, std
   AllocationRecord::errors = 0;
   AllocationRecord::allocations.clear();
   AllocationRecord::ids.clear();
+}
+
+/**
+ * \brief Check that nothing is leaked or wrongly released when an allocation fails
+ *
+ * Runs the scenario repeatedly. In the n-th run, the n-th allocation and all later ones throw std::bad_alloc,
+ * until a run needs fewer allocations.
+ *
+ * \param scenario Nullary functor that creates, uses and destroys objects with a CheckingAllocator.
+ */
+template<class Scenario>
+void checkFailedAllocations(Dune::TestSuite& test, const std::string& name, Scenario&& scenario)
+{
+  bool failed = true;
+  for (int n = 0; failed; ++n) {
+    AllocationRecord::budget = n;
+    try {
+      scenario();
+      failed = false;
+    } catch (const std::bad_alloc&) {}
+    AllocationRecord::budget.reset();
+    checkAllReleased(test, name + ", " + std::to_string(n) + " successful allocations");
+    test.check(failed || n > 0, name + ": the scenario allocates");
+  }
 }
 
 } // namespace Dune::Experimental::Test

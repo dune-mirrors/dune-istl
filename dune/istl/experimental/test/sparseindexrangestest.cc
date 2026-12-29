@@ -402,6 +402,58 @@ void testMoveAndSwap(Dune::TestSuite& test, const std::string& prefix)
   Test::checkAllReleased(test, prefix + ", swap", 1);
 }
 
+//! Nothing may be leaked, and objects must stay usable, if an allocation fails
+template<class IndexRanges>
+void testFailedAllocations(Dune::TestSuite& test, const std::string& prefix)
+{
+  using namespace Dune::Experimental;
+  using Alloc = typename IndexRanges::allocator_type;
+
+  // both builders have to grow, and compress their storage at the end
+  const auto makeSequenced = [](int allocatorId) {
+    SequencedSparseIndexRangeBuilder<Alloc> builder(3, 300, 1, Alloc(allocatorId));
+    for (auto& row : builder)
+      for (std::size_t j = 0; j != 5; ++j)
+        row.insert(j);
+    return IndexRanges(std::move(builder));
+  };
+  const auto makeUnsequenced = [](int allocatorId) {
+    UnsequencedSparseIndexRangeBuilder<Alloc> builder(3, 300, 1, Alloc(allocatorId));
+    for (std::size_t i = 0; i != 15; ++i)
+      builder.addIndex(i % 3, i / 3);
+    return IndexRanges(std::move(builder));
+  };
+  Test::checkFailedAllocations(test, prefix + ", sequenced builder", [&]{ makeSequenced(1); });
+  Test::checkFailedAllocations(test, prefix + ", unsequenced builder", [&]{ makeUnsequenced(1); });
+
+  // move assignment copies the storage if the allocators differ, and changes nothing if that fails
+  Test::checkFailedAllocations(test, prefix + ", move assignment", [&]{
+    auto source = makeSequenced(2);
+    auto target = makeUnsequenced(1);
+    try {
+      target = std::move(source);
+    } catch (const std::bad_alloc&) {
+      test.check(source.count() == 15 && target.count() == 15, prefix + ": failed move assignment changes nothing");
+      throw;
+    }
+  });
+
+  {
+    // the first index allocates the storage of all index sets
+    UnsequencedSparseIndexRangeBuilder<Alloc> builder(2, 10, 0, Alloc(1));
+    builder.setSize(0, 1);
+    builder.setSize(1, 2);
+    Test::AllocationRecord::budget = 0;
+    test.checkThrow<std::bad_alloc>([&]{ builder.addIndex(1, 3); }, prefix + ": addIndex() reports a failed allocation");
+    Test::AllocationRecord::budget.reset();
+    builder.addIndex(1, 3);
+    builder.addIndex(0, 7);
+    const auto is = IndexRanges(std::move(builder));
+    test.check(is[0].size() == 1 && is[1].size() == 1 && *is[1].begin() == 3, prefix + ": addIndex() can be repeated");
+  }
+  Test::checkAllReleased(test, prefix + ", repeated addIndex", 1);
+}
+
 template<class IndexRanges>
 void runBuilderBehaviorTests(Dune::TestSuite& test,
                              const std::string& prefix,
@@ -588,11 +640,13 @@ int main()
     using Ranges = SparseIndexRanges<std::uint_least32_t, Test::CheckingAllocator<std::uint_least32_t>>;
     testBuilderStorage<Ranges>(test, "SparseIndexRanges");
     testMoveAndSwap<Ranges>(test, "SparseIndexRanges");
+    testFailedAllocations<Ranges>(test, "SparseIndexRanges");
   }
   {
     using Ranges = CompressedSparseIndexRanges<Test::CheckingAllocator<std::uint_least32_t>>;
     testBuilderStorage<Ranges>(test, "CompressedSparseIndexRanges");
     testMoveAndSwap<Ranges>(test, "CompressedSparseIndexRanges");
+    testFailedAllocations<Ranges>(test, "CompressedSparseIndexRanges");
   }
 
   {

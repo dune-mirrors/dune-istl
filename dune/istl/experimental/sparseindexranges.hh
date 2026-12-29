@@ -2100,14 +2100,19 @@ namespace Impl
   constexpr void UnsequencedSparseIndexRangeBuilder<A>::endSizes()
   {
     assert(stage_ == Stage::BuildSizes && "Sparsity pattern is not in correct build mode");
-    stage_ = Stage::BuildSetIndices;
-    // compute offsets from index set sizes
-    std::exclusive_scan(offsets_, offsets_ + size_ + 1, offsets_, size_type{0});
-
     std::visit([](auto ptr){
       assert(ptr == nullptr && "Indices pointer must be null before initialization");
     }, indices_);
-    std::tie(indices_, offsets_[size_]) = Impl::SparseIndexRangeHelper<A>::initAllocateIndices(alloc_, offsets_[size_], is_size_);
+
+    // allocate before changing anything, so that the builder can still be used if this throws
+    const size_type count = std::accumulate(offsets_, offsets_ + size_, size_type{0});
+    auto [indices, capacity] = Impl::SparseIndexRangeHelper<A>::initAllocateIndices(alloc_, count, is_size_);
+
+    // compute offsets from index set sizes
+    std::exclusive_scan(offsets_, offsets_ + size_ + 1, offsets_, size_type{0});
+    indices_ = indices;
+    offsets_[size_] = capacity;
+    stage_ = Stage::BuildSetIndices;
   }
 
   template <class A>
@@ -2145,8 +2150,13 @@ namespace Impl
     , is_size_{is_size}
     , alloc_{allocator}
   {
-    offsets_ = Impl::SparseIndexRangeHelper<A>::initAllocateOffsets(alloc_, size_);
-    std::tie(indices_, offsets_[size_]) = Impl::SparseIndexRangeHelper<A>::initAllocateIndices(allocator, avg_indices * size_, is_size_);
+    using Helper = Impl::SparseIndexRangeHelper<A>;
+    using size_alloc_type = typename Helper::size_alloc_type;
+    offsets_ = Helper::initAllocateOffsets(alloc_, size_);
+    // the destructor is not called if this constructor throws, so the guard frees the offsets if allocating the indices throws
+    typename Helper::template DeallocationGuard<size_alloc_type> offsetsScopeGuard{size_alloc_type(alloc_), offsets_, size_ + 1};
+    std::tie(indices_, offsets_[size_]) = Helper::initAllocateIndices(alloc_, avg_indices * size_, is_size_);
+    offsetsScopeGuard.ptr = nullptr;
     stage_ = Stage::Allocated;
   }
 
