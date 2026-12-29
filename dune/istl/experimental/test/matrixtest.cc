@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 #include "../matrix.hh"
-#include "sizecheckingallocator.hh"
+#include "checkingallocator.hh"
 #include "../../bvector.hh"
 #include "../../test/matrixtest.hh"
 
@@ -17,51 +17,10 @@
 
 namespace {
 
-//! Allocator with state, which also checks the sizes of released storage, see checkAllReleased()
-template<class T>
-struct StatefulAllocator {
-  using value_type = T;
-  using propagate_on_container_copy_assignment = std::false_type;
-  using propagate_on_container_move_assignment = std::false_type;
-  using propagate_on_container_swap = std::false_type;
-  using is_always_equal = std::false_type;
-
-  StatefulAllocator() = default;
-  explicit StatefulAllocator(int id_) : id(id_) {}
-
-  template<class U>
-  StatefulAllocator(const StatefulAllocator<U>& other) noexcept : id(other.id) {}
-
-  T* allocate(std::size_t n)
-  {
-    return Dune::Experimental::Test::SizeCheckingAllocator<T>{}.allocate(n);
-  }
-
-  void deallocate(T* p, std::size_t n)
-  {
-    Dune::Experimental::Test::SizeCheckingAllocator<T>{}.deallocate(p, n);
-  }
-
-  template<class U>
-  bool operator==(const StatefulAllocator<U>& other) const
-  {
-    return id == other.id;
-  }
-
-  template<class U>
-  bool operator!=(const StatefulAllocator<U>& other) const
-  {
-    return !(*this == other);
-  }
-
-  template<class>
-  friend struct StatefulAllocator;
-
-  int id = 0;
-};
+using Dune::Experimental::Test::CheckingAllocator;
 
 struct AllocAwareBlock {
-  using allocator_type = StatefulAllocator<AllocAwareBlock>;
+  using allocator_type = CheckingAllocator<AllocAwareBlock>;
 
   AllocAwareBlock() = default;
 
@@ -91,7 +50,7 @@ struct OwningBlock {
   OwningBlock& operator=(int value) { values.assign(2, value); return *this; }
   bool operator==(int value) const { return values == decltype(values)(2, value); }
 
-  std::vector<int, Dune::Experimental::Test::SizeCheckingAllocator<int>> values;
+  std::vector<int, CheckingAllocator<int>> values;
 };
 
 } // namespace
@@ -130,9 +89,9 @@ Dune::Experimental::SparseIndexRanges<uint_least32_t, Alloc> makeDiagonalPattern
 void testMoveConstructors(Dune::TestSuite& test)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<uint_least32_t>;
-  using Matrix = Dune::Experimental::Matrix<double, Pattern, StatefulAllocator<double>>;
+  using Matrix = Dune::Experimental::Matrix<double, Pattern, CheckingAllocator<double>>;
 
-  Matrix matrix(makeDiagonalPattern(2), StatefulAllocator<double>(1));
+  Matrix matrix(makeDiagonalPattern(2), CheckingAllocator<double>(1));
   matrix[0][0] = 1.5;
   matrix[1][1] = 2.5;
 
@@ -141,22 +100,22 @@ void testMoveConstructors(Dune::TestSuite& test)
   test.check(moved[0][0] == 1.5 && moved[1][1] == 2.5,
              "move constructor preserves matrix entries");
 
-  Matrix movedWithAllocator(std::move(moved), StatefulAllocator<double>(2));
+  Matrix movedWithAllocator(std::move(moved), CheckingAllocator<double>(2));
   test.check(movedWithAllocator.N() == 2 && movedWithAllocator.M() == 2,
              "move constructor with allocator preserves matrix dimensions");
   test.check(movedWithAllocator[0][0] == 1.5 && movedWithAllocator[1][1] == 2.5,
              "move constructor with allocator preserves matrix entries");
-  test.check(movedWithAllocator.get_allocator() == StatefulAllocator<double>(2),
+  test.check(movedWithAllocator.get_allocator() == CheckingAllocator<double>(2),
              "move constructor with allocator uses target allocator");
 }
 
 void testSwapRejectsUnequalAllocators(Dune::TestSuite& test)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<uint_least32_t>;
-  using Matrix = Dune::Experimental::Matrix<double, Pattern, StatefulAllocator<double>>;
+  using Matrix = Dune::Experimental::Matrix<double, Pattern, CheckingAllocator<double>>;
 
-  Matrix lhs(makeDiagonalPattern(1), StatefulAllocator<double>(1));
-  Matrix rhs(makeDiagonalPattern(1), StatefulAllocator<double>(2));
+  Matrix lhs(makeDiagonalPattern(1), CheckingAllocator<double>(1));
+  Matrix rhs(makeDiagonalPattern(1), CheckingAllocator<double>(2));
   lhs[0][0] = 3.0;
   rhs[0][0] = 4.0;
 
@@ -175,9 +134,9 @@ void testSwapRejectsUnequalAllocators(Dune::TestSuite& test)
 void testAllocatorAwareBlocks(Dune::TestSuite& test)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<>;
-  using Matrix = Dune::Experimental::Matrix<AllocAwareBlock, Pattern, StatefulAllocator<AllocAwareBlock>>;
+  using Matrix = Dune::Experimental::Matrix<AllocAwareBlock, Pattern, CheckingAllocator<AllocAwareBlock>>;
 
-  Matrix matrix(makeDiagonalPattern(2), StatefulAllocator<AllocAwareBlock>(7));
+  Matrix matrix(makeDiagonalPattern(2), CheckingAllocator<AllocAwareBlock>(7));
   test.check(matrix[0][0].allocatorId == 7 && matrix[1][1].allocatorId == 7,
              "allocator-aware block construction receives the matrix allocator");
 }
@@ -186,7 +145,7 @@ void testAllocatorAwareBlocks(Dune::TestSuite& test)
 void testReplaceBlocks(Dune::TestSuite& test)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<>;
-  using Alloc = StatefulAllocator<OwningBlock>;
+  using Alloc = CheckingAllocator<OwningBlock>;
   using Matrix = Dune::Experimental::Matrix<OwningBlock, Pattern, Alloc>;
 
   // the matrices have different sizes, so that mixed up sizes are detected
@@ -236,9 +195,9 @@ void testReplaceBlocks(Dune::TestSuite& test)
 void testMatrixInterface(Dune::TestSuite&)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<uint_least32_t>;
-  using Matrix = Dune::Experimental::Matrix<double, Pattern, StatefulAllocator<double>>;
+  using Matrix = Dune::Experimental::Matrix<double, Pattern, CheckingAllocator<double>>;
 
-  Matrix matrix(makeDiagonalPattern(3), StatefulAllocator<double>(3));
+  Matrix matrix(makeDiagonalPattern(3), CheckingAllocator<double>(3));
   matrix[0][0] = 1.0;
   matrix[1][1] = 2.0;
   matrix[2][2] = 3.0;

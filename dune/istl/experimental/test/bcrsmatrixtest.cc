@@ -4,7 +4,7 @@
 // vi: set et ts=4 sw=2 sts=2:
 
 #include "../bcrsmatrix.hh"
-#include "sizecheckingallocator.hh"
+#include "checkingallocator.hh"
 #include "../../bvector.hh"
 #include "../../test/laplacian.hh"
 #include "../../test/matrixtest.hh"
@@ -21,6 +21,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <utility>
 
 
 using namespace Dune;
@@ -109,8 +110,9 @@ int testInheritedBaseConstructors()
 int testBuilderStorage()
 {
   using namespace Dune::Experimental;
-  using Matrix = Dune::Experimental::BCRSMatrix<double, uint_least32_t, Test::SizeCheckingAllocator<double>>;
+  using Matrix = Dune::Experimental::BCRSMatrix<double, uint_least32_t, Test::CheckingAllocator<double>>;
   Dune::TestSuite test("BCRSMatrix builder storage");
+  const Test::CheckingAllocator<double> alloc(1);
 
   const auto buildDiagonal = [](Matrix& matrix, typename Matrix::BuildMode mode, std::size_t n) {
     matrix.setBuildMode(mode);
@@ -129,19 +131,19 @@ int testBuilderStorage()
     const std::string name = mode == Matrix::row_wise ? "row-wise" : "implicit";
 
     {
-      Matrix matrix;
+      Matrix matrix(alloc);
       buildDiagonal(matrix, mode, 2);
       buildDiagonal(matrix, mode, 5);
       test.check(matrix.N() == 5 && matrix.nonzeroes() == 5, name + ": rebuild replaces the matrix");
     }
-    Test::checkAllReleased(test, name + ", rebuild");
+    Test::checkAllReleased(test, name + ", rebuild", 1);
 
     {
-      Matrix matrix(3, 3, 3, mode);
+      Matrix matrix(3, 3, 3, mode, alloc);
       matrix.setSize(5, 5, 5); // replaces the builder
       Matrix moved(std::move(matrix));
       test.check(moved.buildMode() == mode, name + ": moving preserves the build mode");
-      Matrix other(2, 2, 2, mode);
+      Matrix other(2, 2, 2, mode, alloc);
       other.swap(moved);
       // start to insert indices, but never finish the build
       if (mode == Matrix::row_wise)
@@ -149,8 +151,71 @@ int testBuilderStorage()
       else
         other.addindex(0, 4);
     }
-    Test::checkAllReleased(test, name + ", unfinished build");
+    Test::checkAllReleased(test, name + ", unfinished build", 1);
   }
+
+  return test.exit();
+}
+
+//! Copies and moves get their allocator from the source, unless another one is given.
+int testAllocatorPropagation()
+{
+  using namespace Dune::Experimental;
+  using Alloc = Test::CheckingAllocator<double>;
+  using Matrix = Dune::Experimental::BCRSMatrix<double, uint_least32_t, Alloc>;
+  using Base = Dune::Experimental::Matrix<double, typename Matrix::pattern_type, Alloc>;
+  Dune::TestSuite test("BCRSMatrix allocator propagation");
+
+  const Alloc alloc(1), otherAlloc(2);
+
+  // makeSource returns the matrix to construct from: a BCRSMatrix or its base class
+  const auto checkConstructors = [&](const auto& makeSource, const std::string& name) {
+    {
+      auto source = makeSource();
+      const double* block = &source[0][0];
+
+      Matrix copy(std::as_const(source));
+      test.check(copy.get_allocator() == alloc, name + ": copy gets the allocator of the source");
+      test.check(&copy[0][0] != block && copy[2][2] == 3., name + ": copy has its own blocks");
+
+      Matrix copyOther(std::as_const(source), otherAlloc);
+      test.check(copyOther.get_allocator() == otherAlloc, name + ": copy uses the given allocator");
+
+      Matrix moved(std::move(source));
+      test.check(moved.get_allocator() == alloc, name + ": move takes over the allocator");
+      test.check(&moved[0][0] == block, name + ": move takes over the blocks");
+    }
+    {
+      auto source = makeSource();
+      const double* block = &source[0][0];
+      Matrix moved(std::move(source), otherAlloc);
+      test.check(moved.get_allocator() == otherAlloc, name + ": move uses the given allocator");
+      test.check(&moved[0][0] != block && moved[2][2] == 3., name + ": move to another allocator needs new blocks");
+    }
+    // CheckingAllocator records its allocations: whoever owns the storage after a move must release
+    // it once, with its size and with an allocator equal to the one that allocated it.
+    Test::checkAllReleased(test, name); // uses two allocators
+  };
+
+  const auto fill = [](auto matrix) {
+    for (std::size_t i = 0; i < 3; ++i)
+      matrix[i][i] = i + 1.;
+    return matrix;
+  };
+  const auto pattern = [] { return makeDiagonalPattern(3, Test::CheckingAllocator<uint_least32_t>(1)); };
+  checkConstructors([&] { return fill(Matrix(pattern(), alloc)); }, "BCRSMatrix");
+  checkConstructors([&] { return fill(Base(pattern(), alloc)); }, "Matrix");
+
+  {
+    Matrix source(3, 3, 3, Matrix::implicit, alloc);
+    source.entry(0, 1);
+    Matrix moved(std::move(source));
+    moved.entry(2, 0);
+    moved.compress();
+    test.check(moved.get_allocator() == alloc, "allocator is kept when moving during a build");
+    test.check(moved.nonzeroes() == 2, "indices are kept when moving during a build");
+  }
+  Test::checkAllReleased(test, "move during a build", 1);
 
   return test.exit();
 }
@@ -158,9 +223,9 @@ int testBuilderStorage()
 } // namespace
 
 template <class Matrix, class Vector>
-int testBCRSMatrix(int size)
+int testBCRSMatrix(int size, const typename Matrix::allocator_type& alloc = {})
 {
-  Matrix mat;
+  Matrix mat(alloc);
   setupLaplacian(mat, size);
   testVectorSpaceOperations(mat);
   testNorms(mat);
@@ -198,15 +263,16 @@ int main(int argc, char** argv)
   // Test scalar matrices with complex numbers
   ret += testBCRSMatrix<Experimental::BCRSMatrix<std::complex<double>>, BlockVector<std::complex<double>>>(10);
 
-  // All storage must be released with the size it was allocated with
+  // All storage must be allocated with the given allocator, and released correctly
   {
-    using Alloc = Experimental::Test::SizeCheckingAllocator<double>;
-    Dune::TestSuite test("BCRSMatrix with SizeCheckingAllocator");
-    ret += testBCRSMatrix<Experimental::BCRSMatrix<double, uint_least32_t, Alloc>, BlockVector<double> >(size);
-    Experimental::Test::checkAllReleased(test, "Laplacian");
+    using Alloc = Experimental::Test::CheckingAllocator<double>;
+    Dune::TestSuite test("BCRSMatrix with CheckingAllocator");
+    ret += testBCRSMatrix<Experimental::BCRSMatrix<double, uint_least32_t, Alloc>, BlockVector<double> >(size, Alloc(1));
+    Experimental::Test::checkAllReleased(test, "Laplacian", 1);
     ret += test.exit();
   }
   ret += testBuilderStorage();
+  ret += testAllocatorPropagation();
 
   // Dimension-sensitive check: non-square matrix catches swapped domain/range arguments.
   {
