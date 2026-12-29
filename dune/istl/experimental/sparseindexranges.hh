@@ -1503,7 +1503,7 @@ namespace Impl
     if (this == &other)
       return *this;
 
-    deallocate(alloc_, indices_, offsets_, size_);
+    Impl::SparseIndexRangeHelper<A>::deallocate(alloc_, indices_, offsets_, size_);
 
     is_size_ = std::exchange(other.is_size_, 0);
     size_ = std::exchange(other.size_, 0);
@@ -1777,7 +1777,7 @@ namespace Impl
     if (this == &other)
       return *this;
 
-    deallocate(alloc_, indices_, offsets_, size_);
+    Impl::SparseIndexRangeHelper<A>::deallocate(alloc_, indices_, offsets_, size_);
 
     is_size_ = std::exchange(other.is_size_, 0);
     size_ = std::exchange(other.size_, 0);
