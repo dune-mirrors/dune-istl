@@ -4,6 +4,7 @@
 // vi: set et ts=4 sw=2 sts=2:
 
 #include "../bcrsmatrix.hh"
+#include "sizecheckingallocator.hh"
 #include "../../bvector.hh"
 #include "../../test/laplacian.hh"
 #include "../../test/matrixtest.hh"
@@ -19,6 +20,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 
 
 using namespace Dune;
@@ -102,6 +104,57 @@ int testInheritedBaseConstructors()
   return test.exit();
 }
 
+//! BCRSMatrix allocates its pattern builders, and must release them however a build ends.
+//! The storage of finished matrices and of the index ranges is covered by their own tests.
+int testBuilderStorage()
+{
+  using namespace Dune::Experimental;
+  using Matrix = Dune::Experimental::BCRSMatrix<double, uint_least32_t, Test::SizeCheckingAllocator<double>>;
+  Dune::TestSuite test("BCRSMatrix builder storage");
+
+  const auto buildDiagonal = [](Matrix& matrix, typename Matrix::BuildMode mode, std::size_t n) {
+    matrix.setBuildMode(mode);
+    matrix.setSize(n, n, n);
+    if (mode == Matrix::row_wise) {
+      for (auto row = matrix.createbegin(); row != matrix.createend(); ++row)
+        row.insert(row.index());
+    } else {
+      for (std::size_t i = 0; i < n; ++i)
+        matrix.entry(i, i);
+      matrix.compress();
+    }
+  };
+
+  for (auto mode : {Matrix::row_wise, Matrix::implicit}) {
+    const std::string name = mode == Matrix::row_wise ? "row-wise" : "implicit";
+
+    {
+      Matrix matrix;
+      buildDiagonal(matrix, mode, 2);
+      buildDiagonal(matrix, mode, 5);
+      test.check(matrix.N() == 5 && matrix.nonzeroes() == 5, name + ": rebuild replaces the matrix");
+    }
+    Test::checkAllReleased(test, name + ", rebuild");
+
+    {
+      Matrix matrix(3, 3, 3, mode);
+      matrix.setSize(5, 5, 5); // replaces the builder
+      Matrix moved(std::move(matrix));
+      test.check(moved.buildMode() == mode, name + ": moving preserves the build mode");
+      Matrix other(2, 2, 2, mode);
+      other.swap(moved);
+      // start to insert indices, but never finish the build
+      if (mode == Matrix::row_wise)
+        other.createbegin().insert(4);
+      else
+        other.addindex(0, 4);
+    }
+    Test::checkAllReleased(test, name + ", unfinished build");
+  }
+
+  return test.exit();
+}
+
 } // namespace
 
 template <class Matrix, class Vector>
@@ -144,6 +197,16 @@ int main(int argc, char** argv)
 
   // Test scalar matrices with complex numbers
   ret = testBCRSMatrix<Experimental::BCRSMatrix<std::complex<double>>, BlockVector<std::complex<double>>>(10);
+
+  // All storage must be released with the size it was allocated with
+  {
+    using Alloc = Experimental::Test::SizeCheckingAllocator<double>;
+    Dune::TestSuite test("BCRSMatrix with SizeCheckingAllocator");
+    ret += testBCRSMatrix<Experimental::BCRSMatrix<double, uint_least32_t, Alloc>, BlockVector<double> >(size);
+    Experimental::Test::checkAllReleased(test, "Laplacian");
+    ret += test.exit();
+  }
+  ret += testBuilderStorage();
 
   // Dimension-sensitive check: non-square matrix catches swapped domain/range arguments.
   {

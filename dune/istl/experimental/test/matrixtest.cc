@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 #include "../matrix.hh"
+#include "sizecheckingallocator.hh"
 #include "../../bvector.hh"
 #include "../../test/matrixtest.hh"
 
@@ -10,10 +11,13 @@
 #include <dune/common/ftraits.hh>
 
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
+//! Allocator with state, which also checks the sizes of released storage, see checkAllReleased()
 template<class T>
 struct StatefulAllocator {
   using value_type = T;
@@ -30,12 +34,12 @@ struct StatefulAllocator {
 
   T* allocate(std::size_t n)
   {
-    return std::allocator<T>{}.allocate(n);
+    return Dune::Experimental::Test::SizeCheckingAllocator<T>{}.allocate(n);
   }
 
   void deallocate(T* p, std::size_t n)
   {
-    std::allocator<T>{}.deallocate(p, n);
+    Dune::Experimental::Test::SizeCheckingAllocator<T>{}.deallocate(p, n);
   }
 
   template<class U>
@@ -81,12 +85,28 @@ struct AllocAwareBlock {
   int value = 0;
 };
 
+//! Block that owns storage, which is only released if the matrix destroys its blocks
+struct OwningBlock {
+  OwningBlock() : values(2, 0) {}
+  OwningBlock& operator=(int value) { values.assign(2, value); return *this; }
+  bool operator==(int value) const { return values == decltype(values)(2, value); }
+
+  std::vector<int, Dune::Experimental::Test::SizeCheckingAllocator<int>> values;
+};
+
 } // namespace
 
 namespace Dune {
 
 template<>
 struct FieldTraits<AllocAwareBlock>
+{
+  using field_type = int;
+  using real_type = int;
+};
+
+template<>
+struct FieldTraits<OwningBlock>
 {
   using field_type = int;
   using real_type = int;
@@ -162,6 +182,57 @@ void testAllocatorAwareBlocks(Dune::TestSuite& test)
              "allocator-aware block construction receives the matrix allocator");
 }
 
+//! Assignment and swap must destroy or transfer the replaced blocks, which own storage here
+void testReplaceBlocks(Dune::TestSuite& test)
+{
+  using Pattern = Dune::Experimental::SparseIndexRanges<>;
+  using Alloc = StatefulAllocator<OwningBlock>;
+  using Matrix = Dune::Experimental::Matrix<OwningBlock, Pattern, Alloc>;
+
+  // the matrices have different sizes, so that mixed up sizes are detected
+  const auto make = [](std::size_t n, int value, int allocatorId) {
+    Matrix matrix(makeDiagonalPattern(n), Alloc(allocatorId));
+    for (std::size_t i = 0; i < n; ++i)
+      matrix[i][i] = value;
+    return matrix;
+  };
+  const auto isDiagonal = [](const Matrix& matrix, std::size_t n, int value) {
+    bool equal = matrix.N() == n && matrix.nonzeroes() == n;
+    for (std::size_t i = 0; equal && i < n; ++i)
+      equal = matrix[i][i] == value;
+    return equal;
+  };
+
+  // With equal allocators (1) move assignment takes the storage, otherwise (2) it moves each block
+  for (int sourceId : {1, 2}) {
+    const std::string name = sourceId == 1 ? "equal allocators" : "unequal allocators";
+
+    Matrix source = make(3, 1, sourceId);
+    Matrix target = make(5, 2, 1);
+    target = source;
+    test.check(isDiagonal(target, 3, 1) && isDiagonal(source, 3, 1), name + ": copy assignment");
+
+    target = make(5, 2, 1);
+    target = std::move(source);
+    test.check(isDiagonal(target, 3, 1), name + ": move assignment");
+    test.check(target.get_allocator() == Alloc(1), name + ": move assignment keeps the allocator");
+
+    source = make(2, 3, 1);
+    test.check(isDiagonal(source, 2, 3), name + ": a moved-from matrix can be assigned");
+
+    const Matrix empty{Alloc(sourceId)};
+    target = empty;
+    test.check(target.nonzeroes() == 0, name + ": assignment of an empty matrix");
+    target = source;
+    test.check(isDiagonal(target, 2, 3), name + ": assignment to an empty matrix");
+  }
+
+  Matrix lhs = make(3, 1, 1);
+  Matrix rhs = make(5, 2, 1);
+  lhs.swap(rhs);
+  test.check(isDiagonal(lhs, 5, 2) && isDiagonal(rhs, 3, 1), "swap exchanges the matrices");
+}
+
 void testMatrixInterface(Dune::TestSuite&)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<uint_least32_t>;
@@ -186,10 +257,17 @@ int main()
 {
   Dune::TestSuite test("matrix base");
 
+  using Dune::Experimental::Test::checkAllReleased;
   testMatrixInterface(test);
+  checkAllReleased(test, "matrix interface");
   testMoveConstructors(test);
+  checkAllReleased(test, "move constructors");
   testSwapRejectsUnequalAllocators(test);
+  checkAllReleased(test, "rejected swap");
   testAllocatorAwareBlocks(test);
+  checkAllReleased(test, "allocator-aware blocks");
+  testReplaceBlocks(test);
+  checkAllReleased(test, "replaced blocks");
 
   return test.exit();
 }

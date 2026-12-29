@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 #include "../sparseindexranges.hh"
+#include "sizecheckingallocator.hh"
 
 #include <dune/common/exceptions.hh>
 #include <dune/common/test/testsuite.hh>
@@ -11,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <string>
@@ -303,11 +305,91 @@ constexpr bool constexprIndexRangeTraitsTest()
   return checks;
 }
 
+//! Allocations of the builders that the other tests do not reach. Needs a SizeCheckingAllocator.
+template<class IndexRanges>
+void testBuilderStorage(Dune::TestSuite& test, const std::string& prefix)
+{
+  using namespace Dune::Experimental;
+  using Alloc = typename IndexRanges::allocator_type;
+
+  {
+    // overrideIndices() has to grow the storage in every index set
+    SequencedSparseIndexRangeBuilder<Alloc> builder(3, 10, 1);
+    const std::array<std::size_t, 5> indices{7, 1, 4, 9, 0};
+    for (auto& row : builder)
+      row.overrideIndices(indices.begin(), indices.end());
+    auto is = IndexRanges(std::move(builder));
+    test.check(is.count() == 15, prefix + ": overrideIndices() grows the storage");
+  }
+  Test::checkAllReleased(test, prefix + ", overrideIndices");
+
+  {
+    // builders that are never used
+    SequencedSparseIndexRangeBuilder<Alloc> sequenced(2, 10, 4);
+    UnsequencedSparseIndexRangeBuilder<Alloc> unsequenced(2, 10, 4);
+  }
+  Test::checkAllReleased(test, prefix + ", unused builders");
+
+  {
+    // a builder that is abandoned in its last index set
+    SequencedSparseIndexRangeBuilder<Alloc> builder(2, 10, 4);
+    auto row = builder.begin();
+    row.insert(3);
+    ++row;
+    row.insert(5);
+  }
+  Test::checkAllReleased(test, prefix + ", unfinished builder");
+}
+
+//! Moving and swapping must transfer the storage, and release the storage that is replaced
+template<class IndexRanges>
+void testMoveAndSwap(Dune::TestSuite& test, const std::string& prefix)
+{
+  using namespace Dune::Experimental;
+
+  // different numbers of rows and indices, so that mixed up sizes are detected
+  const auto make = [](std::size_t rows) {
+    SequencedSparseIndexRangeBuilder<typename IndexRanges::allocator_type> builder(rows, 10, 1);
+    for (auto& row : builder)
+      for (std::size_t j = 0; j <= row.index(); ++j)
+        row.insert(j);
+    return IndexRanges(std::move(builder));
+  };
+
+  {
+    auto source = make(3);
+    IndexRanges target(std::move(source));
+    test.check(target == make(3), prefix + ": move construction preserves the pattern");
+    test.check(source.size() == 0, prefix + ": move construction empties the source");
+  }
+  Test::checkAllReleased(test, prefix + ", move construction");
+
+  {
+    auto source = make(3);
+    auto target = make(5);
+    target = std::move(source);
+    test.check(target == make(3), prefix + ": move assignment preserves the pattern");
+    test.check(source.size() == 0, prefix + ": move assignment empties the source");
+    source = make(2);
+    test.check(source == make(2), prefix + ": a moved-from object can be assigned");
+  }
+  Test::checkAllReleased(test, prefix + ", move assignment");
+
+  {
+    auto lhs = make(3);
+    auto rhs = make(5);
+    swap(lhs, rhs);
+    test.check(lhs == make(5) && rhs == make(3), prefix + ": swap exchanges the patterns");
+  }
+  Test::checkAllReleased(test, prefix + ", swap");
+}
+
 template<class IndexRanges>
 void runBuilderBehaviorTests(Dune::TestSuite& test, const std::string& prefix)
 {
   using namespace Dune::Experimental;
-  SequencedSparseIndexRangeBuilder seqBuilder(3, 6, 1);
+  using Alloc = typename IndexRanges::allocator_type;
+  SequencedSparseIndexRangeBuilder<Alloc> seqBuilder(3, 6, 1);
   std::size_t currentRow = 0;
   for (auto& rowBuilder : seqBuilder)
   {
@@ -328,7 +410,7 @@ void runBuilderBehaviorTests(Dune::TestSuite& test, const std::string& prefix)
   auto seqIs = IndexRanges(std::move(seqBuilder));
   test.check(seqIs.count() == 6, prefix + ": sequenced builder stores unique row entries");
 
-  UnsequencedSparseIndexRangeBuilder unseqBuilder(3, 6, 1);
+  UnsequencedSparseIndexRangeBuilder<Alloc> unseqBuilder(3, 6, 1);
   unseqBuilder.addIndex(1, 0);
   unseqBuilder.addIndex(0, 2);
   unseqBuilder.addIndex(2, 4);
@@ -355,12 +437,11 @@ void runRandomCompressionCase(Dune::TestSuite& test,
                               std::size_t rows,
                               std::size_t cols,
                               std::size_t samples,
-                              std::size_t requiredMaxIndex,
                               std::uint32_t seed)
 {
   // create a random pattern with the given average number of entries per row
   std::mt19937_64 rng(seed);
-  std::uniform_int_distribution<std::size_t> col_dist(0, static_cast<std::size_t>(std::min(requiredMaxIndex-1, cols-1)));
+  std::uniform_int_distribution<std::size_t> col_dist(0, cols-1);
   std::uniform_int_distribution<std::size_t> row_dist(0, static_cast<std::size_t>(rows-1));
 
   std::vector<std::array<std::size_t, 2>> vecPattern;
@@ -372,9 +453,10 @@ void runRandomCompressionCase(Dune::TestSuite& test,
   }
 
   using namespace Dune::Experimental;
-  UnsequencedSparseIndexRangeBuilder unseqBuilder(rows, cols);
-  UnsequencedSparseIndexRangeBuilder sizedUnseqBuilder(rows, cols);
-  SequencedSparseIndexRangeBuilder seqBuilder(rows, cols);
+  using Alloc = typename IndexRanges::allocator_type;
+  UnsequencedSparseIndexRangeBuilder<Alloc> unseqBuilder(rows, cols);
+  UnsequencedSparseIndexRangeBuilder<Alloc> sizedUnseqBuilder(rows, cols);
+  SequencedSparseIndexRangeBuilder<Alloc> seqBuilder(rows, cols);
 
   for (std::size_t row = 0; row != rows; ++row)
     sizedUnseqBuilder.setSize(row, setPattern[row].size());
@@ -403,7 +485,6 @@ void runRandomCompressionCase(Dune::TestSuite& test,
     std::size_t offset = 0;
     for (std::size_t row = 0; row < rows; ++row)
     {
-      test.check(std::find(is[row].begin(), is[row].end(), requiredMaxIndex) == std::end(is[row]), caseName + ": preserves required max index");
       test.check(std::is_sorted(is[row].begin(), is[row].end()), caseName + ": row indices are sorted");
       test.check(is.offset(row) == offset, caseName + ": offset(" + std::to_string(row) + ") is correct");
       offset += is[row].size();
@@ -417,6 +498,30 @@ void runRandomCompressionCase(Dune::TestSuite& test,
   checkIS(unseqIS);
   checkIS(sizedUnseqIS);
   checkIS(seqIS);
+}
+
+//! Run the tests that build index ranges in different ways with a given allocator
+template<class Alloc>
+void runBuildTests(Dune::TestSuite& test)
+{
+  using namespace Dune::Experimental;
+  using Compressed = CompressedSparseIndexRanges<Alloc>;
+
+  runBuilderBehaviorTests<SparseIndexRanges<std::uint_least32_t, Alloc>>(test, "SparseIndexRanges");
+  runBuilderBehaviorTests<Compressed>(test, "CompressedSparseIndexRanges");
+
+  // The builders select their index type by the number of columns, so it must exceed the smaller types
+  const auto runRandom = [&]<class I>(I, const std::string& type, std::size_t cols, std::size_t samples, std::uint32_t seed) {
+    runRandomCompressionCase<SparseIndexRanges<I, Alloc>>(test, "SparseIndexRanges random compression " + type, 40, cols, samples, seed);
+    runRandomCompressionCase<Compressed>(test, "CompressedSparseIndexRanges random compression " + type, 40, cols, samples, seed);
+  };
+  constexpr std::size_t max8 = std::numeric_limits<std::uint_least8_t>::max();
+  constexpr std::size_t max16 = std::numeric_limits<std::uint_least16_t>::max();
+  constexpr std::size_t max32 = std::numeric_limits<std::uint_least32_t>::max();
+  runRandom(std::uint_least8_t{}, "uint8", 250, 50, 0xA1B2C3D4u);
+  runRandom(std::uint_least16_t{}, "uint16", max8 + 300, 100, 0xB2C3D4E5u);
+  runRandom(std::uint_least32_t{}, "uint32", max16 + 50000, 1000, 0xC3D4E5F6u);
+  runRandom(std::uint_least64_t{}, "uint64", max32 + 1000, 1000, 0xD4E5F607u);
 }
 
 } // namespace
@@ -457,6 +562,17 @@ int main()
   test.check(constexprIndexRangeTraitsTest<CompressedSparseIndexRanges<>>(), "CompressedSparseIndexRanges row traits constexpr test");
   test.check(constTest<SparseIndexRanges<>>(), "SparseIndexRanges combined constexpr test");
   test.check(constTest<CompressedSparseIndexRanges<>>(), "CompressedSparseIndexRanges combined constexpr test");
+
+  {
+    using Ranges = SparseIndexRanges<std::uint_least32_t, Test::SizeCheckingAllocator<std::uint_least32_t>>;
+    testBuilderStorage<Ranges>(test, "SparseIndexRanges");
+    testMoveAndSwap<Ranges>(test, "SparseIndexRanges");
+  }
+  {
+    using Ranges = CompressedSparseIndexRanges<Test::SizeCheckingAllocator<std::uint_least32_t>>;
+    testBuilderStorage<Ranges>(test, "CompressedSparseIndexRanges");
+    testMoveAndSwap<Ranges>(test, "CompressedSparseIndexRanges");
+  }
 
   {
     UnsequencedSparseIndexRangeBuilder isBuilder(3, 6);
@@ -520,80 +636,9 @@ int main()
     test.check(row2.empty(), "sparse row 2 is empty");
     }
 
-    runBuilderBehaviorTests<SparseIndexRanges<>>(test, "SparseIndexRanges");
-    runBuilderBehaviorTests<CompressedSparseIndexRanges<>>(test, "CompressedSparseIndexRanges");
-
-    runRandomCompressionCase<SparseIndexRanges<std::uint_least8_t>>(
-      test,
-      "SparseIndexRanges random compression uint8",
-      40,
-      10,
-      50,
-      250,
-      0xA1B2C3D4u);
-
-    runRandomCompressionCase<CompressedSparseIndexRanges<>>(
-      test,
-      "CompressedSparseIndexRanges random compression uint8",
-      40,
-      10,
-      50,
-      250,
-      0xA1B2C3D4u);
-
-    runRandomCompressionCase<SparseIndexRanges<std::uint_least16_t>>(
-      test,
-      "SparseIndexRanges random compression uint16",
-      40,
-      10,
-      100,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least8_t>::max()) + 300,
-      0xB2C3D4E5u);
-
-    runRandomCompressionCase<CompressedSparseIndexRanges<>>(
-      test,
-      "CompressedSparseIndexRanges random compression uint16",
-      40,
-      10,
-      100,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least8_t>::max()) + 300,
-      0xB2C3D4E5u);
-
-    runRandomCompressionCase<SparseIndexRanges<std::uint_least32_t>>(
-      test,
-      "SparseIndexRanges random compression uint32",
-      40,
-      10,
-      1000,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least16_t>::max()) + 50000,
-      0xC3D4E5F6u);
-
-    runRandomCompressionCase<CompressedSparseIndexRanges<>>(
-      test,
-      "CompressedSparseIndexRanges random compression uint32",
-      40,
-      10,
-      1000,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least16_t>::max()) + 50000,
-      0xC3D4E5F6u);
-
-    runRandomCompressionCase<SparseIndexRanges<std::uint_least64_t>>(
-      test,
-      "SparseIndexRanges random compression uint64",
-      40,
-      10,
-      1000,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least32_t>::max()) + 1000ULL,
-      0xD4E5F607u);
-
-    runRandomCompressionCase<CompressedSparseIndexRanges<>>(
-      test,
-      "CompressedSparseIndexRanges random compression uint64",
-      40,
-      10,
-      1000,
-      static_cast<std::size_t>(std::numeric_limits<std::uint_least32_t>::max()) + 1000ULL,
-      0xD4E5F607u);
+  runBuildTests<std::allocator<void>>(test);
+  runBuildTests<Test::SizeCheckingAllocator<void>>(test);
+  Test::checkAllReleased(test, "build tests");
 
   return test.exit();
 }
