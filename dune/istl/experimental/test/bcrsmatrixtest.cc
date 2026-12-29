@@ -186,17 +186,17 @@ int main(int argc, char** argv)
   int rep = 3;
   // Test scalar matrices and vectors
   for (int i = 0; i != rep; ++i)
-    ret = testBCRSMatrix<Experimental::BCRSMatrix<double>, BlockVector<double> >(size);
+    ret += testBCRSMatrix<Experimental::BCRSMatrix<double>, BlockVector<double> >(size);
 
   // Test block matrices and vectors with trivial blocks
   for (int i = 0; i != rep; ++i)
-    ret = testBCRSMatrix<Experimental::BCRSMatrix<FieldMatrix<double,1,1> >, BlockVector<FieldVector<double,1> > >(size);
+    ret += testBCRSMatrix<Experimental::BCRSMatrix<FieldMatrix<double,1,1> >, BlockVector<FieldVector<double,1> > >(size);
 
   for (int i = 0; i != rep; ++i)
-    ret = testBCRSMatrix<Experimental::BCRSMatrix<double>, BlockVector<double> >(size);
+    ret += testBCRSMatrix<Experimental::BCRSMatrix<double>, BlockVector<double> >(size);
 
   // Test scalar matrices with complex numbers
-  ret = testBCRSMatrix<Experimental::BCRSMatrix<std::complex<double>>, BlockVector<std::complex<double>>>(10);
+  ret += testBCRSMatrix<Experimental::BCRSMatrix<std::complex<double>>, BlockVector<std::complex<double>>>(10);
 
   // All storage must be released with the size it was allocated with
   {
