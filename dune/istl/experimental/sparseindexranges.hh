@@ -435,6 +435,10 @@ namespace Impl
 
     private:
       friend class SequencedSparseIndexRangeBuilder;
+
+      //! Sets the initial end of the current index set. Requires that its start, offsets_[i_], is already set.
+      constexpr void initIndexRange();
+
       SequencedSparseIndexRangeBuilder* builder_;
       size_type i_;
       size_type is_count_; // number of indices inserted in the current index set
@@ -2113,7 +2117,22 @@ namespace Impl
   {
     assert(builder_->stage_ == Stage::Allocated && "IndexRangeBuilder can only be created once");
     builder_->stage_ = stage_;
-    builder_->offsets_[i_ + 1] = size_type(builder_->offsets_[builder_->size_] > 0);
+    initIndexRange();
+  }
+
+  template<class A>
+  constexpr void SequencedSparseIndexRangeBuilder<A>::IndexRangeBuilder::initIndexRange()
+  {
+    // Invariant: offsets_[size_] is the allocation size while building, so it must not be overwritten.
+    // The last index set ends there and thus directly gets all the remaining space.
+    if (i_ + 1 >= builder_->size_)
+      return;
+
+    auto offsets = std::span(builder_->offsets_, builder_->size_ + 1);
+    const std::size_t index_size = std::visit([]<class index_t>(index_t *) { return sizeof(index_t); }, builder_->indices_);
+    // room for SPARSE_SEARCH_THRESHOLD bytes of indices, but at least one index, if there is space left
+    const size_type initial_size = std::max<size_type>(Impl::SPARSE_SEARCH_THRESHOLD/index_size, 1);
+    offsets[i_ + 1] = std::min(offsets[i_] + initial_size, offsets.back());
   }
 
   template<class A>
@@ -2259,12 +2278,9 @@ namespace Impl
     auto offsets = std::span(builder_->offsets_, builder_->size_ + 1);
     size_type current_offset = offsets[i_];
     ++i_;
-    // set next index set to have a small index set or less
     if (i_ < builder_->size_) {
-      const std::size_t index_size = std::visit([]<class index_t>(index_t *) { return sizeof(index_t); }, builder_->indices_);
-      // set up next index set to have SPARSE_SEARCH_THRESHOLD bytes of indices or less
       offsets[i_] = current_offset + std::exchange(is_count_, 0);
-      offsets[i_ + 1] = std::min(offsets[i_] + std::max<size_type>(Impl::SPARSE_SEARCH_THRESHOLD/index_size, 1), offsets[builder_->size_]);
+      initIndexRange();
     } else {
       stage_ = builder_->stage_ = Stage::Built;
     }
