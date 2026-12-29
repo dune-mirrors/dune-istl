@@ -19,7 +19,6 @@
 #include <cassert>
 #include <memory>
 #include <span>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -34,6 +33,10 @@ namespace Dune::Experimental
    * In contrast to MatrixView, this class owns both resources:
    * - block storage for all structurally present entries,
    * - a shared pointer to the immutable sparsity pattern.
+   *
+   * As in the standard containers, blocks are constructed with std::allocator_traits::construct. Hence, blocks that
+   * allocate memory only receive an allocator if the one of the matrix passes it on, e.g., std::scoped_allocator_adaptor
+   * or std::pmr::polymorphic_allocator.
    *
    * \warning The pattern keeps the allocator it was created with. Copying a
    * matrix, or moving it to a different allocator, only uses the new allocator
@@ -108,7 +111,8 @@ namespace Dune::Experimental
     /** \brief Move assignment.
      *
      * Transfers owned resources from \p other according to allocator propagation
-     * rules.
+     * rules. If the blocks have to be moved one by one and this fails, this matrix is unchanged, but some blocks
+     * of \p other may be moved from.
      */
     Matrix &operator=(Matrix &&other);
 
@@ -154,18 +158,10 @@ namespace Dune::Experimental
     // Release owned block storage if it exists; pattern ownership is handled separately.
     void resetData();
 
-    //! Construct a block at \p ptr using the allocator \p block_alloc and the allocator \p alloc.
-    template<class BlockAlloc, class Alloc, class... Args>
-    static void constructBlock(BlockAlloc& block_alloc, block_iter_type ptr, const Alloc& alloc, Args&&... args);
-
     //! Allocate block storage for \p count blocks using the allocator \p alloc and the construction function \p construct_fn.
+    //! If a construction fails, the blocks constructed so far are destroyed and the storage is released.
     template<class Alloc, class ConstructFn>
     block_iter_type allocateData(const Alloc& alloc, size_type count, ConstructFn&& construct_fn);
-
-    //! Allocate block storage for \p count blocks using the allocator \p alloc and the construction function \p construct_fn.
-    //! If construction fails, the \p restore_fn is called for each constructed block to restore the source before deallocation.
-    template<class Alloc, class ConstructFn, class RestoreFn>
-    block_iter_type allocateData(const Alloc& alloc, size_type count, ConstructFn&& construct_fn, RestoreFn&& restore_fn);
 
     //! Allocate block storage for the current pattern and value-initialize all blocks.
     void allocateDataDefault();
@@ -186,33 +182,6 @@ namespace Dune::Experimental
     DUNE_NO_UNIQUE_ADDRESS allocator_type alloc_;
   };
 
-  namespace Impl
-  {
-    // Lightweight replacement of std::uses_allocator_construction_args without overloads to std::pair
-    // This is needed to support libc++ versions prior to 16.
-    template<class T, class Alloc, class... Args>
-    constexpr auto usesAllocatorConstructionArgs(const Alloc& alloc, Args&&... args)
-    {
-#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION <= 16000
-      if constexpr (!std::uses_allocator_v<std::remove_cv_t<T>, Alloc> && std::is_constructible_v<T, Args...>) {
-        return std::forward_as_tuple(std::forward<Args>(args)...);
-      } else if constexpr (std::uses_allocator_v<std::remove_cv_t<T>, Alloc>
-                           && std::is_constructible_v<T, std::allocator_arg_t, const Alloc&, Args...>) {
-        return std::tuple<std::allocator_arg_t, const Alloc&, Args&&...>(
-          std::allocator_arg, alloc, std::forward<Args>(args)...);
-      } else if constexpr (std::uses_allocator_v<std::remove_cv_t<T>, Alloc>
-                           && std::is_constructible_v<T, Args..., const Alloc&>) {
-        return std::forward_as_tuple(std::forward<Args>(args)..., alloc);
-      } else {
-        static_assert(Dune::AlwaysFalse<T>::value,
-                      "Type is not allocator-constructible for the provided allocator and arguments");
-      }
-# else
-      return std::uses_allocator_construction_args<T>(alloc, std::forward<Args>(args)...);
-#endif
-    }
-  } // namespace Impl
-
   // Matrix implementation
 
   template <class B, class P, class A>
@@ -223,24 +192,8 @@ namespace Dune::Experimental
   }
 
   template <class B, class P, class A>
-  template<class BlockAlloc, class Alloc, class... Args>
-  void Matrix<B, P, A>::constructBlock(BlockAlloc& block_alloc, block_iter_type ptr, const Alloc& alloc, Args&&... args)
-  {
-    std::apply([&]<class... Xs>(Xs&&... xs) {
-      block_alloc_traits::construct(block_alloc, ptr, std::forward<Xs>(xs)...);
-    }, Impl::usesAllocatorConstructionArgs<block_type>(alloc, std::forward<Args>(args)...));
-  }
-
-  template <class B, class P, class A>
   template<class Alloc, class ConstructFn>
   auto Matrix<B, P, A>::allocateData(const Alloc& alloc, size_type count, ConstructFn&& construct_fn) -> block_iter_type
-  {
-    return allocateData(alloc, count, std::forward<ConstructFn>(construct_fn), [](size_type, block_type&) {});
-  }
-
-  template <class B, class P, class A>
-  template<class Alloc, class ConstructFn, class RestoreFn>
-  auto Matrix<B, P, A>::allocateData(const Alloc& alloc, size_type count, ConstructFn&& construct_fn, RestoreFn&& restore_fn) -> block_iter_type
   {
     // Strong exception guarantee: either fully constructed storage is returned
     // or all partially constructed elements are rolled back and deallocated.
@@ -252,10 +205,8 @@ namespace Dune::Experimental
         construct_fn(block_alloc, data + constructed, constructed);
     } catch (...) {
       if constexpr (not std::is_trivially_destructible_v<block_type>)
-        for (size_type i = 0; i < constructed; ++i) {
-          restore_fn(i, data[i]);
+        for (size_type i = 0; i < constructed; ++i)
           block_alloc_traits::destroy(block_alloc, std::addressof(data[i]));
-        }
       block_alloc_traits::deallocate(block_alloc, data, count);
       throw;
     }
@@ -269,8 +220,8 @@ namespace Dune::Experimental
     assert(patternPtr());
     assert(patternPtr() == pattern_.get());
     const size_type count = pattern_->count();
-    block_iter_type data_ptr = allocateData(alloc_, count, [this](auto& block_alloc, block_iter_type ptr, size_type) {
-      constructBlock(block_alloc, ptr, alloc_);
+    block_iter_type data_ptr = allocateData(alloc_, count, [](auto& block_alloc, block_iter_type ptr, size_type) {
+      block_alloc_traits::construct(block_alloc, ptr);
     });
     resetView(data_ptr, pattern_.get());
   }
@@ -282,8 +233,8 @@ namespace Dune::Experimental
     assert(patternPtr());
     assert(patternPtr() == pattern_.get());
     const size_type count = pattern_->count();
-    block_iter_type data_ptr = allocateData(alloc_, count, [this, other_data](auto& block_alloc, block_iter_type ptr, size_type i) {
-      constructBlock(block_alloc, ptr, alloc_, other_data[i]);
+    block_iter_type data_ptr = allocateData(alloc_, count, [other_data](auto& block_alloc, block_iter_type ptr, size_type i) {
+      block_alloc_traits::construct(block_alloc, ptr, other_data[i]);
     });
     resetView(data_ptr, pattern_.get());
   }
@@ -298,11 +249,8 @@ namespace Dune::Experimental
     block_iter_type data_ptr = allocateData(
       alloc_,
       count,
-      [this, other_data](auto& block_alloc, block_iter_type ptr, size_type i) {
-        constructBlock(block_alloc, ptr, alloc_, std::move(other_data[i]));
-      },
-      [other_data](size_type i, block_type& block) {
-        other_data[i] = std::move(block);
+      [other_data](auto& block_alloc, block_iter_type ptr, size_type i) {
+        block_alloc_traits::construct(block_alloc, ptr, std::move(other_data[i]));
       });
     resetView(data_ptr, pattern_.get());
   }
@@ -408,7 +356,7 @@ namespace Dune::Experimental
 
       if (new_pattern_view)
         new_block_ptr = allocateData(target_alloc, new_pattern_view->count(), [&](auto& block_alloc, block_iter_type ptr, size_type i) {
-          constructBlock(block_alloc, ptr, target_alloc, other.blockIter()[i]);
+          block_alloc_traits::construct(block_alloc, ptr, other.blockIter()[i]);
         });
 
       resetData();
@@ -470,7 +418,8 @@ namespace Dune::Experimental
         other.resetView(nullptr, nullptr);
       } else {
         // Conservative path: rebuild data with this allocator, moving entries
-        // one by one and restoring the source on construction failure.
+        // one by one. As in the standard containers, a failure leaves this
+        // matrix unchanged, but some blocks of the source may be moved from.
         auto new_pattern = other.pattern_;
         auto* new_pattern_view = new_pattern.get();
         block_iter_type new_block_ptr = nullptr;
@@ -480,10 +429,7 @@ namespace Dune::Experimental
             alloc_,
             new_pattern_view->count(),
             [&](auto& block_alloc, block_iter_type ptr, size_type i) {
-              constructBlock(block_alloc, ptr, alloc_, std::move(other.blockIter()[i]));
-            },
-            [&](size_type i, block_type& block) {
-              other.blockIter()[i] = std::move(block);
+              block_alloc_traits::construct(block_alloc, ptr, std::move(other.blockIter()[i]));
             });
 
         resetData();

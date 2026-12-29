@@ -20,7 +20,9 @@
 
 #include <array>
 #include <memory>
+#include <scoped_allocator>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <version>
 
@@ -233,6 +235,86 @@ int testAllocatorPropagation()
   return test.exit();
 }
 
+/**
+ * \brief Matrices as blocks receive an allocator as in the standard containers
+ *
+ * \param alloc, otherAlloc Unequal allocators of the outer matrix
+ * \param blockAlloc, otherBlockAlloc The allocators that they are expected to pass to the blocks
+ */
+template<class Alloc, class BlockAlloc>
+void testNestedMatrix(Dune::TestSuite& test, const std::string& name,
+                      const Alloc& alloc, const BlockAlloc& blockAlloc,
+                      const Alloc& otherAlloc, const BlockAlloc& otherBlockAlloc)
+{
+  using Block = Dune::Experimental::BCRSMatrix<double, uint_least32_t, BlockAlloc>;
+  using Matrix = Dune::Experimental::BCRSMatrix<Block, uint_least32_t, Alloc>;
+
+  const auto makeDiagonal = []<class M>(std::type_identity<M>, const typename M::allocator_type& a, const auto& value) {
+    M matrix(2, 2, 2, M::implicit, a);
+    matrix.entry(0, 0);
+    matrix.entry(1, 1);
+    matrix.compress();
+    matrix[0][0] = value;
+    matrix[1][1] = value;
+    return matrix;
+  };
+  const auto make = [&] {
+    return makeDiagonal(std::type_identity<Matrix>{}, alloc, makeDiagonal(std::type_identity<Block>{}, blockAlloc, 3.));
+  };
+  const auto check = [&](const Matrix& matrix, const BlockAlloc& expected, const std::string& what) {
+    for (std::size_t i = 0; i < 2; ++i) {
+      test.check(matrix[i][i].get_allocator() == expected, name + ", " + what + ": allocator of the blocks");
+      test.check(matrix[i][i][1][1] == 3., name + ", " + what + ": value of the blocks");
+    }
+  };
+
+  Matrix matrix = make();
+  check(matrix, blockAlloc, "build");
+  check(Matrix(matrix, otherAlloc), otherBlockAlloc, "copy to another allocator");
+  Matrix assigned(otherAlloc);
+  assigned = matrix;
+  check(assigned, otherBlockAlloc, "copy assignment");
+  check(Matrix(std::move(matrix), otherAlloc), otherBlockAlloc, "move to another allocator");
+  assigned = make();
+  check(assigned, otherBlockAlloc, "move assignment");
+}
+
+int testNestedMatrices()
+{
+  namespace Test = Dune::Experimental::Test;
+  using BlockAlloc = Test::CheckingAllocator<double>;
+  using Alloc = Test::CheckingAllocator<Experimental::BCRSMatrix<double, uint_least32_t, BlockAlloc>>;
+  using ScopedAlloc = std::scoped_allocator_adaptor<Alloc, BlockAlloc>; // for the matrix, for the blocks
+  Dune::TestSuite test("nested BCRSMatrix");
+
+  const auto testPlain = [&] {
+    testNestedMatrix(test, "CheckingAllocator", Alloc(1), BlockAlloc(), Alloc(3), BlockAlloc());
+  };
+  const auto testScoped = [&] {
+    testNestedMatrix(test, "scoped_allocator_adaptor", ScopedAlloc(Alloc(1), BlockAlloc(2)), BlockAlloc(2),
+                     ScopedAlloc(Alloc(3), BlockAlloc(4)), BlockAlloc(4));
+  };
+  testPlain();
+  Test::checkAllReleased(test, "nested, CheckingAllocator");
+  testScoped();
+  Test::checkAllReleased(test, "nested, scoped_allocator_adaptor");
+
+  // Here, moving a block to another allocator allocates, so it can fail after some blocks were moved
+  Test::checkFailedAllocations(test, "nested, CheckingAllocator", testPlain);
+  Test::checkFailedAllocations(test, "nested, scoped_allocator_adaptor", testScoped);
+
+#if __cpp_lib_memory_resource
+  {
+    using PmrBlockAlloc = std::pmr::polymorphic_allocator<double>;
+    using PmrAlloc = std::pmr::polymorphic_allocator<Experimental::BCRSMatrix<double, uint_least32_t, PmrBlockAlloc>>;
+    std::pmr::monotonic_buffer_resource resource, other;
+    testNestedMatrix(test, "std::pmr", PmrAlloc(&resource), PmrBlockAlloc(&resource), PmrAlloc(&other), PmrBlockAlloc(&other));
+  }
+#endif
+
+  return test.exit();
+}
+
 } // namespace
 
 template <class Matrix, class Vector>
@@ -286,6 +368,7 @@ int main(int argc, char** argv)
   }
   ret += testBuilderStorage();
   ret += testAllocatorPropagation();
+  ret += testNestedMatrices();
 
 #if __cpp_lib_memory_resource
   // This allocator cannot be assigned, and constructs objects with itself as an extra argument if they support it

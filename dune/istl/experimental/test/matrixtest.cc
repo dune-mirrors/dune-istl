@@ -11,6 +11,7 @@
 #include <dune/common/ftraits.hh>
 
 #include <memory>
+#include <scoped_allocator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -131,14 +132,26 @@ void testSwapRejectsUnequalAllocators(Dune::TestSuite& test)
              "failed swap leaves both matrices unchanged");
 }
 
+//! As in the standard containers, it is up to the allocator whether the blocks receive one
 void testAllocatorAwareBlocks(Dune::TestSuite& test)
 {
   using Pattern = Dune::Experimental::SparseIndexRanges<>;
-  using Matrix = Dune::Experimental::Matrix<AllocAwareBlock, Pattern, CheckingAllocator<AllocAwareBlock>>;
-
-  Matrix matrix(makeDiagonalPattern(2), CheckingAllocator<AllocAwareBlock>(7));
-  test.check(matrix[0][0].allocatorId == 7 && matrix[1][1].allocatorId == 7,
-             "allocator-aware block construction receives the matrix allocator");
+  using Alloc = CheckingAllocator<AllocAwareBlock>;
+  {
+    Dune::Experimental::Matrix<AllocAwareBlock, Pattern, Alloc> matrix(makeDiagonalPattern(2), Alloc(7));
+    test.check(matrix[0][0].allocatorId == -1 && matrix[1][1].allocatorId == -1,
+               "blocks do not receive the allocator of the matrix by default");
+  }
+  {
+    using ScopedAlloc = std::scoped_allocator_adaptor<Alloc, Alloc>; // for the matrix, for the blocks
+    using Matrix = Dune::Experimental::Matrix<AllocAwareBlock, Pattern, ScopedAlloc>;
+    Matrix matrix(makeDiagonalPattern(2), ScopedAlloc(Alloc(7), Alloc(8)));
+    test.check(matrix[0][0].allocatorId == 8 && matrix[1][1].allocatorId == 8,
+               "blocks receive the inner allocator of std::scoped_allocator_adaptor");
+    Matrix moved(std::move(matrix), ScopedAlloc(Alloc(5), Alloc(6)));
+    test.check(moved[0][0].allocatorId == 6 && moved[1][1].allocatorId == 6,
+               "blocks moved to another allocator receive its inner allocator");
+  }
 }
 
 //! Assignment and swap must destroy or transfer the replaced blocks, which own storage here
