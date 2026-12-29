@@ -152,6 +152,13 @@ int testBuilderStorage()
         other.addindex(0, 4);
     }
     Test::checkAllReleased(test, name + ", unfinished build", 1);
+
+    Test::checkFailedAllocations(test, name + ", failed allocations", [&]{
+      Matrix matrix(2, 2, 2, mode, alloc);
+      buildDiagonal(matrix, mode, 5);
+      Matrix copy(matrix);
+      buildDiagonal(copy, mode, 3);
+    });
   }
 
   return test.exit();

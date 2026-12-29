@@ -186,10 +186,23 @@ void testReplaceBlocks(Dune::TestSuite& test)
     test.check(isDiagonal(target, 2, 3), name + ": assignment to an empty matrix");
   }
 
-  Matrix lhs = make(3, 1, 1);
-  Matrix rhs = make(5, 2, 1);
-  lhs.swap(rhs);
-  test.check(isDiagonal(lhs, 5, 2) && isDiagonal(rhs, 3, 1), "swap exchanges the matrices");
+  {
+    Matrix lhs = make(3, 1, 1);
+    Matrix rhs = make(5, 2, 1);
+    lhs.swap(rhs);
+    test.check(isDiagonal(lhs, 5, 2) && isDiagonal(rhs, 3, 1), "swap exchanges the matrices");
+  }
+  Dune::Experimental::Test::checkAllReleased(test, "replaced blocks");
+
+  // The blocks allocate too, so this also fails while only some of them are constructed
+  for (int sourceId : {1, 2})
+    Dune::Experimental::Test::checkFailedAllocations(test, "replace blocks, allocator " + std::to_string(sourceId), [&]{
+      Matrix source = make(3, 1, sourceId);
+      Matrix target = make(5, 2, 1);
+      const Matrix copy(source);
+      target = copy;
+      target = std::move(source);
+    });
 }
 
 void testMatrixInterface(Dune::TestSuite&)
@@ -226,7 +239,6 @@ int main()
   testAllocatorAwareBlocks(test);
   checkAllReleased(test, "allocator-aware blocks");
   testReplaceBlocks(test);
-  checkAllReleased(test, "replaced blocks");
 
   return test.exit();
 }

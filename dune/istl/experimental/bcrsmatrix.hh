@@ -598,39 +598,30 @@ template<class B, class I, class A>
 void
 BCRSMatrix<B, I, A>::setSize(size_type rows, size_type cols, size_type nnz)
 {
-  using seq_builder_alloc_type = typename std::allocator_traits<
-    allocator_type>::template rebind_alloc<SequencedPatternBuilder>;
-  using unseq_builder_alloc_type = typename std::allocator_traits<
-    allocator_type>::template rebind_alloc<UnsequencedPatternBuilder>;
-  const auto void_alloc = void_alloc_type(get_allocator());
-  size_type avg = (rows > 0) ? (nnz / rows) : 0;
+  const size_type avg = (rows > 0) ? (nnz / rows) : 0;
   std::visit(
     overload(
       [](std::monostate) {
         DUNE_THROW(InvalidStateException,
                    "Cannot set size of BCRSMatrix with unknown build mode");
       },
-      [balloc = seq_builder_alloc_type(get_allocator()),
-       void_alloc,
-       rows,
-       cols,
-       avg](std::unique_ptr<SequencedPatternBuilder, AllocDeleter>&
-              builder) mutable {
-        builder.reset(
-          std::allocator_traits<seq_builder_alloc_type>::allocate(balloc, 1));
-        std::allocator_traits<seq_builder_alloc_type>::construct(
-          balloc, builder.get(), rows, cols, avg, void_alloc);
-      },
-      [balloc = unseq_builder_alloc_type(get_allocator()),
-       void_alloc,
-       rows,
-       cols,
-       avg](std::unique_ptr<UnsequencedPatternBuilder, AllocDeleter>&
-              builder) mutable {
-        builder.reset(
-          std::allocator_traits<unseq_builder_alloc_type>::allocate(balloc, 1));
-        std::allocator_traits<unseq_builder_alloc_type>::construct(
-          balloc, builder.get(), rows, cols, avg, void_alloc);
+      [&]<class Builder>(std::unique_ptr<Builder, AllocDeleter>& builder) {
+        using builder_alloc_type =
+          typename std::allocator_traits<allocator_type>::template rebind_alloc<Builder>;
+        using builder_alloc_traits = std::allocator_traits<builder_alloc_type>;
+        builder_alloc_type builder_alloc(get_allocator());
+
+        builder.reset(); // release a previous builder first, as it may be large
+        Builder* new_builder = builder_alloc_traits::allocate(builder_alloc, 1);
+        try {
+          builder_alloc_traits::construct(
+            builder_alloc, new_builder, rows, cols, avg, void_alloc_type(get_allocator()));
+        } catch (...) {
+          builder_alloc_traits::deallocate(builder_alloc, new_builder, 1);
+          throw;
+        }
+        // Invariant: the unique pointer only holds constructed builders, since AllocDeleter destroys them
+        builder.reset(new_builder);
       }),
     builder_);
 }
