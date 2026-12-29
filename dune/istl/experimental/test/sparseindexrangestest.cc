@@ -350,8 +350,8 @@ void testMoveAndSwap(Dune::TestSuite& test, const std::string& prefix)
   using Alloc = typename IndexRanges::allocator_type;
 
   // different numbers of rows and indices, so that mixed up sizes are detected
-  const auto make = [](std::size_t rows) {
-    SequencedSparseIndexRangeBuilder<Alloc> builder(rows, 10, 1, Alloc(1));
+  const auto make = [](std::size_t rows, int allocatorId = 1) {
+    SequencedSparseIndexRangeBuilder<Alloc> builder(rows, 10, 1, Alloc(allocatorId));
     for (auto& row : builder)
       for (std::size_t j = 0; j <= row.index(); ++j)
         row.insert(j);
@@ -376,6 +376,22 @@ void testMoveAndSwap(Dune::TestSuite& test, const std::string& prefix)
     test.check(source == make(2), prefix + ": a moved-from object can be assigned");
   }
   Test::checkAllReleased(test, prefix + ", move assignment", 1);
+
+  {
+    // CheckingAllocator does not propagate, so target must keep its allocator and copy the storage
+    auto source = make(3, 2);
+    auto target = make(5, 1);
+    target = std::move(source);
+    test.check(target == make(3), prefix + ": move assignment with unequal allocators preserves the pattern");
+    test.check(source.size() == 0, prefix + ": move assignment with unequal allocators empties the source");
+    // there is no access to the allocator, but swap throws if they differ
+    auto sameAllocator = make(2, 1);
+    test.checkNoThrow([&]{ swap(target, sameAllocator); }, prefix + ": move assignment keeps the allocator");
+    // an empty source has no storage to copy
+    target = std::move(source);
+    test.check(target.size() == 0, prefix + ": an empty object with another allocator can be assigned");
+  }
+  Test::checkAllReleased(test, prefix + ", move assignment with unequal allocators");
 
   {
     auto lhs = make(3);

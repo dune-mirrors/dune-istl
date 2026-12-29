@@ -93,6 +93,10 @@ namespace Impl
     //! Deallocates storage for indices and offsets
     static constexpr void deallocate(const allocator_type& allocator, IndexVariant indices, size_type* offsets, size_type size);
 
+    //! Copies the storage of finished index sets with the given allocator. Returns the new indices and offsets. The old storage is not changed.
+    template<class V>
+    static constexpr std::pair<V,size_type*> copyStorage(const allocator_type& allocator, V indices, const size_type* offsets, size_type size);
+
     //! Compresses the index storage by removing invalid indices and switching to a smaller integer type if possible. Returns new index variant with compressed storage and updates offsets. Old indices are deallocated.
     template<class V = IndexVariant>
     static constexpr V compress(std::span<size_type> offsets, IndexVariant indices, const allocator_type& allocator);
@@ -535,6 +539,7 @@ namespace Impl
     constexpr SparseIndexRanges(SparseIndexRanges &&other);
 
     //! Move-assign, releasing current storage and transferring ownership from @p other. @p other is left in a valid but empty state.
+    //! The allocator is only taken over if it propagates on move assignment. If it does not and the allocators differ, the storage is copied.
     constexpr SparseIndexRanges &operator=(SparseIndexRanges &&other);
 
     //! Swap contents with @p other honoring allocator swap propagation traits.
@@ -832,6 +837,7 @@ namespace Impl
     constexpr CompressedSparseIndexRanges(CompressedSparseIndexRanges &&other);
 
     //! Move-assign, releasing current storage and transferring ownership from @p other. @p other is left in a valid but empty state.
+    //! The allocator is only taken over if it propagates on move assignment. If it does not and the allocators differ, the storage is copied.
     constexpr CompressedSparseIndexRanges &operator=(CompressedSparseIndexRanges &&other);
 
     //! Swap contents with @p other honoring allocator swap propagation traits.
@@ -1165,6 +1171,36 @@ namespace Impl
     }
   }
 
+
+  template <class A>
+  template <class V>
+  constexpr auto SparseIndexRangeHelper<A>::copyStorage(const allocator_type& allocator, V indices, const size_type* offsets, size_type size) -> std::pair<V,size_type*> {
+    // moved-from index sets have no storage
+    if (!offsets)
+      return {indices, nullptr};
+
+    // the guard frees the new offsets if allocating the indices throws
+    size_alloc_type size_alloc(allocator);
+    size_type* new_offsets = size_alloc_traits::allocate(size_alloc, size + 1);
+    DeallocationGuard<size_alloc_type> offsetsScopeGuard{size_alloc, new_offsets, size + 1};
+    for (size_type i = 0; i != size + 1; ++i)
+      size_alloc_traits::construct(size_alloc, std::addressof(new_offsets[i]), offsets[i]);
+
+    V new_indices = std::visit([&]<class index_t>(index_t* old_indices) -> V {
+      using index_alloc_type = typename alloc_traits::template rebind_alloc<index_t>;
+      using index_alloc_traits = std::allocator_traits<index_alloc_type>;
+      if (!old_indices)
+        return V{std::in_place_type<index_t*>, nullptr};
+      index_alloc_type index_alloc(allocator);
+      const size_type count = offsets[size];
+      index_t* indices_ptr = index_alloc_traits::allocate(index_alloc, count);
+      for (size_type i = 0; i != count; ++i)
+        index_alloc_traits::construct(index_alloc, std::addressof(indices_ptr[i]), old_indices[i]);
+      return V{std::in_place_type<index_t*>, indices_ptr};
+    }, indices);
+
+    return {new_indices, std::exchange(offsetsScopeGuard.ptr, nullptr)};
+  }
 
   template <class A>
   template <class V>
@@ -1503,13 +1539,25 @@ namespace Impl
     if (this == &other)
       return *this;
 
+    using alloc_propagation = typename std::allocator_traits<allocator_type>::propagate_on_container_move_assignment;
+    if constexpr (!alloc_propagation::value && !std::allocator_traits<allocator_type>::is_always_equal::value)
+      if (alloc_ != other.alloc_) {
+        // This allocator cannot release the storage of other, so replace that by a copy, which is taken over below.
+        // Nothing is changed if copying throws.
+        auto [new_indices, new_offsets] = Impl::SparseIndexRangeHelper<A>::copyStorage(alloc_, std::variant<I*>{other.indices_}, other.offsets_, other.size_);
+        Impl::SparseIndexRangeHelper<A>::deallocate(other.alloc_, other.indices_, other.offsets_, other.size_);
+        other.indices_ = std::get<I*>(new_indices);
+        other.offsets_ = new_offsets;
+      }
+
     Impl::SparseIndexRangeHelper<A>::deallocate(alloc_, indices_, offsets_, size_);
 
     is_size_ = std::exchange(other.is_size_, 0);
     size_ = std::exchange(other.size_, 0);
     offsets_ = std::exchange(other.offsets_, nullptr);
     indices_ = std::exchange(other.indices_, nullptr);
-    alloc_ = std::move(other.alloc_);
+    if constexpr (alloc_propagation::value)
+      alloc_ = std::move(other.alloc_);
     return *this;
   }
 
@@ -1777,6 +1825,17 @@ namespace Impl
     if (this == &other)
       return *this;
 
+    using alloc_propagation = typename std::allocator_traits<allocator_type>::propagate_on_container_move_assignment;
+    if constexpr (!alloc_propagation::value && !std::allocator_traits<allocator_type>::is_always_equal::value)
+      if (alloc_ != other.alloc_) {
+        // This allocator cannot release the storage of other, so replace that by a copy, which is taken over below.
+        // Nothing is changed if copying throws.
+        auto [new_indices, new_offsets] = Impl::SparseIndexRangeHelper<A>::copyStorage(alloc_, other.indices_, other.offsets_, other.size_);
+        Impl::SparseIndexRangeHelper<A>::deallocate(other.alloc_, other.indices_, other.offsets_, other.size_);
+        other.indices_ = new_indices;
+        other.offsets_ = new_offsets;
+      }
+
     Impl::SparseIndexRangeHelper<A>::deallocate(alloc_, indices_, offsets_, size_);
 
     is_size_ = std::exchange(other.is_size_, 0);
@@ -1784,7 +1843,8 @@ namespace Impl
     offsets_ = std::exchange(other.offsets_, nullptr);
     indices_ = std::move(other.indices_);
     other.indices_ = IndexVariant{std::in_place_type<uint_least64_t *>, nullptr};
-    alloc_ = std::move(other.alloc_);
+    if constexpr (alloc_propagation::value)
+      alloc_ = std::move(other.alloc_);
     return *this;
   }
 
