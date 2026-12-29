@@ -52,7 +52,8 @@ namespace Dune::Experimental {
  *   - Pattern is entirely decoupled from the matrix, allowing to share
  *     the pattern on other types, e.g., for a matrix in lower precision.
  *   - The entire pattern, including sizes and row pointers, is shared when
- *     copying the matrix.
+ *     copying the matrix, even if the copy uses another allocator. The memory behind
+ *     the allocator of the pattern must outlive all copies, see Matrix.
  *   - Implicit and row-wise build modes are essentially the same under the
  *     hood.
  *   - All build modes grow the pattern dynamically and are compressed once

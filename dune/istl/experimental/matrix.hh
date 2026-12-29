@@ -35,6 +35,11 @@ namespace Dune::Experimental
    * - block storage for all structurally present entries,
    * - a shared pointer to the immutable sparsity pattern.
    *
+   * \warning The pattern keeps the allocator it was created with. Copying a
+   * matrix, or moving it to a different allocator, only uses the new allocator
+   * for the blocks and shares the pattern. Hence, the memory behind the
+   * allocator of the pattern must outlive all matrices that share it.
+   *
    * \tparam B Block value type.
    * \tparam P Pattern type (See MatrixView).
    * \tparam A Allocator type used for block and pattern storage.
@@ -83,7 +88,8 @@ namespace Dune::Experimental
 
     /** \brief Copy constructor.
      *
-     * Shares the pattern and deep-copies block values.
+     * Shares the pattern and deep-copies block values. Only the blocks use \p allocator, see the warning in the
+     * class description.
      */
     Matrix(const Matrix &other, const allocator_type &allocator);
 
@@ -109,7 +115,8 @@ namespace Dune::Experimental
     /** \brief Move construct with explicit allocator.
      *
      * If allocators compare equal, resources are stolen. Otherwise, pattern is
-     * shared and block values are moved into newly allocated storage.
+     * shared and block values are moved into newly allocated storage. In that case, only the blocks use
+     * \p allocator, see the warning in the class description.
      */
     Matrix(Matrix &&other, const allocator_type &allocator);
 
