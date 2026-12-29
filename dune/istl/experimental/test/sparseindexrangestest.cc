@@ -529,14 +529,21 @@ void runRandomCompressionCase(Dune::TestSuite& test,
   using Alloc = typename IndexRanges::allocator_type;
   UnsequencedSparseIndexRangeBuilder<Alloc> unseqBuilder(rows, cols, 0, alloc);
   UnsequencedSparseIndexRangeBuilder<Alloc> sizedUnseqBuilder(rows, cols, 0, alloc);
+  // builders with enough space for all indices, but all of it in the first or in the last row
+  UnsequencedSparseIndexRangeBuilder<Alloc> firstRowBuilder(rows, cols, 0, alloc);
+  UnsequencedSparseIndexRangeBuilder<Alloc> lastRowBuilder(rows, cols, 0, alloc);
   SequencedSparseIndexRangeBuilder<Alloc> seqBuilder(rows, cols, 2048, alloc);
 
+  firstRowBuilder.setSize(0, 4*samples);
+  lastRowBuilder.setSize(rows - 1, 4*samples);
   for (std::size_t row = 0; row != rows; ++row)
     sizedUnseqBuilder.setSize(row, setPattern[row].size());
 
   for (auto [row, col] : vecPattern) {
     sizedUnseqBuilder.addIndex(row, col);
     unseqBuilder.addIndex(row, col);
+    firstRowBuilder.addIndex(row, col);
+    lastRowBuilder.addIndex(row, col);
   }
 
   auto createBegin = seqBuilder.begin();
@@ -548,6 +555,8 @@ void runRandomCompressionCase(Dune::TestSuite& test,
 
   auto unseqIS = IndexRanges(std::move(unseqBuilder));
   auto sizedUnseqIS = IndexRanges(std::move(sizedUnseqBuilder));
+  auto firstRowIS = IndexRanges(std::move(firstRowBuilder));
+  auto lastRowIS = IndexRanges(std::move(lastRowBuilder));
   auto seqIS = IndexRanges(std::move(seqBuilder));
 
   std::size_t count = std::accumulate(setPattern.begin(), setPattern.end(), std::size_t(0), [](std::size_t sum, const auto& row) { return sum + row.size(); });
@@ -570,6 +579,8 @@ void runRandomCompressionCase(Dune::TestSuite& test,
 
   checkIS(unseqIS);
   checkIS(sizedUnseqIS);
+  checkIS(firstRowIS);
+  checkIS(lastRowIS);
   checkIS(seqIS);
 }
 

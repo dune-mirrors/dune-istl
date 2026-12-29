@@ -105,7 +105,7 @@ namespace Impl
     template<class index_t>
     static constexpr bool addIndex(std::span<index_t> index_set, index_t j, std::invocable auto grow_index_set_fn);
 
-    //! Grows the storage for the indices of the index sets. Returns new index variant with grown storage and updates offsets. Old indices are deallocated.
+    //! Grows the storage for the indices of the index sets to at least new_count, which must not be smaller than the current size. Returns new index variant with grown storage and updates offsets. Old indices are deallocated.
     static constexpr void growIndices(std::span<size_type> offsets, IndexVariant& indices, size_type new_count, const allocator_type& allocator, auto uninitialized_copy_fn);
 
     //! Grows the storage for the indices of the last index set. Returns new index variant with grown storage and updates offsets. Old indices are deallocated.
@@ -1309,9 +1309,10 @@ namespace Impl
 
   template<class A>
   constexpr void SparseIndexRangeHelper<A>::growIndices(std::span<size_type> offsets, IndexVariant& indices, size_type new_count, const allocator_type& allocator, auto uninitialized_copy_fn){
+    // Callers rely on uninitialized_copy_fn to make space in a specific index set. Hence, never return early:
+    // new_count may be equal to old_count if there is enough space, but in other index sets.
     size_type old_count = offsets.back();
-    if (new_count <= old_count)
-      return;
+    assert(new_count >= old_count && "Index storage cannot shrink");
 
     // allocate new arrays for indices. We use scope guards to ensure that the allocated memory is freed in case of exceptions.
     std::visit([&indices, &allocator, &uninitialized_copy_fn, offsets, old_count, new_count]<typename index_t>(index_t * old_indices) {
@@ -1387,16 +1388,17 @@ namespace Impl
     }, indices);
     size_type target_extra_per_index_set = std::max(static_cast<size_type>(max_is_used*(target_growth_factor - 1.)), min_extra_indices);
     size_type target_extra_indices = (offsets.size() - 1) * target_extra_per_index_set;
-    size_type new_count = total_used_indices + target_extra_indices;
+    // If the storage is already larger, e.g., because one index set reserved too much, its free space is redistributed
+    size_type new_count = std::max<size_type>(total_used_indices + target_extra_indices, offsets.back());
 
     growIndices(offsets, indices, new_count, allocator, [allocator, min_extra_indices, total_used_indices, new_count]<typename index_t>(std::span<size_type> offsets, std::span<const index_t> old_indices, std::span<index_t> new_indices){
       using index_alloc_type = typename alloc_traits::template rebind_alloc<index_t>;
       using index_alloc_traits = std::allocator_traits<index_alloc_type>;
       index_alloc_type index_alloc(allocator);
 
-      // indices may have grown by more than the target extra indices, so we compute an average extra indices per index set
+      // the allocator may return more than the new count of indices, so we compute an average extra indices per index set
       (void)new_count;
-      assert(new_count >= new_indices.size() &&  "Allocated index storage must be at least as large as the new count of indices after growth");
+      assert(new_indices.size() >= new_count && "Allocated index storage must be at least as large as the new count of indices after growth");
 
       const size_type extra_per_index_set = (new_indices.size() - total_used_indices) / (offsets.size() - 1);
       (void)min_extra_indices;
