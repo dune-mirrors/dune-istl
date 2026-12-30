@@ -25,6 +25,9 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 - Added user ordering options for the `UMFPack` solver.
 
+- Fix additive `AMG` and `FastAMG` after a coarse solver did not converge: all later applications of
+  the same object threw an exception, too, even if their coarse solvers converged.
+
 - Fix memory leak when redistributing a parallel matrices.
 
 - Fix handling of reduction in GMRes implementations

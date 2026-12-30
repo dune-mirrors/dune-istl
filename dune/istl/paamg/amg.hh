@@ -316,8 +316,10 @@ namespace Dune
       /**
        * @brief Multigrid cycle on a level.
        * @param levelContext the iterators of the current level.
+       * @return Whether all coarse solves of this process converged.
+       * @throw MathError On the finest level, on all processes, if any coarse solve did not converge.
        */
-      void mgc(LevelContext& levelContext);
+      bool mgc(LevelContext& levelContext);
 
       void additiveMgc();
 
@@ -367,7 +369,6 @@ namespace Dune
       std::size_t postSteps_;
       bool buildHierarchy_;
       bool additive;
-      bool coarsesolverconverged;
       std::shared_ptr<Smoother> coarseSmoother_;
       /** @brief The solver category. */
       SolverCategory::Category category_;
@@ -397,7 +398,7 @@ namespace Dune
       scalarProduct_(amg.scalarProduct_), gamma_(amg.gamma_),
       preSteps_(amg.preSteps_), postSteps_(amg.postSteps_),
       buildHierarchy_(amg.buildHierarchy_),
-      additive(amg.additive), coarsesolverconverged(amg.coarsesolverconverged),
+      additive(amg.additive),
       coarseSmoother_(amg.coarseSmoother_),
       category_(amg.category_),
       verbosity_(amg.verbosity_)
@@ -412,7 +413,7 @@ namespace Dune
         rhs_(), lhs_(), update_(), scalarProduct_(0),
         gamma_(parms.getGamma()), preSteps_(parms.getNoPreSmoothSteps()),
         postSteps_(parms.getNoPostSmoothSteps()), buildHierarchy_(false),
-        additive(parms.getAdditive()), coarsesolverconverged(true),
+        additive(parms.getAdditive()),
         coarseSmoother_(),
 // #warning should category be retrieved from matrices?
         category_(SolverCategory::category(*smoothers_->coarsest())),
@@ -435,7 +436,7 @@ namespace Dune
         rhs_(), lhs_(), update_(), scalarProduct_(),
         gamma_(criterion.getGamma()), preSteps_(criterion.getNoPreSmoothSteps()),
         postSteps_(criterion.getNoPostSmoothSteps()), buildHierarchy_(true),
-        additive(criterion.getAdditive()), coarsesolverconverged(true),
+        additive(criterion.getAdditive()),
         coarseSmoother_(),
         category_(SolverCategory::category(pinfo)),
         verbosity_(criterion.debugLevel())
@@ -455,7 +456,7 @@ namespace Dune
                          const ParallelInformation& pinfo) :
       smoothers_(new Hierarchy<Smoother,A>),
       solver_(), rhs_(), lhs_(), update_(), scalarProduct_(), buildHierarchy_(true),
-      coarsesolverconverged(true), coarseSmoother_(),
+      coarseSmoother_(),
       category_(SolverCategory::category(pinfo))
     {
 
@@ -1028,7 +1029,8 @@ namespace Dune
     }
 
     template<class M, class X, class S, class PI, class A>
-    void AMG<M,X,S,PI,A>::mgc(LevelContext& levelContext){
+    bool AMG<M,X,S,PI,A>::mgc(LevelContext& levelContext){
+      bool converged = true;
       if(levelContext.matrix == matrices_->matrices().coarsest() && levels()==maxlevels()) {
         // Solve directly
         InverseOperatorResult res;
@@ -1049,8 +1051,7 @@ namespace Dune
           solver_->apply(*levelContext.update, *levelContext.rhs, res);
         }
 
-        if (!res.converged)
-          coarsesolverconverged = false;
+        converged = res.converged;
       }else{
         // presmoothing
         presmooth(levelContext, preSteps_);
@@ -1061,7 +1062,7 @@ namespace Dune
         if(processNextLevel) {
           // next level
           for(std::size_t i=0; i<gamma_; i++){
-            mgc(levelContext);
+            converged &= mgc(levelContext);
             if (levelContext.matrix == matrices_->matrices().coarsest() && levels()==maxlevels())
               break;
             if(i+1 < gamma_){
@@ -1076,14 +1077,16 @@ namespace Dune
 #endif
 
         if(levelContext.matrix == matrices_->matrices().finest()) {
-          coarsesolverconverged = matrices_->parallelInformation().finest()->communicator().prod(coarsesolverconverged);
-          if(!coarsesolverconverged)
+          // Only here all processes take part, so that all of them throw together.
+          converged = matrices_->parallelInformation().finest()->communicator().prod(converged);
+          if(!converged)
             DUNE_THROW(MathError, "Coarse solver did not converge");
         }
         // postsmoothing
         postsmooth(levelContext, postSteps_);
 
       }
+      return converged;
     }
 
     template<class M, class X, class S, class PI, class A>

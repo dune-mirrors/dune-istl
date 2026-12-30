@@ -236,8 +236,12 @@ namespace Dune
         std::size_t level;
       };
 
-      /** @brief Multigrid cycle on a level. */
-      void mgc(LevelContext& levelContext, Domain& x, const Range& b);
+      /**
+       * @brief Multigrid cycle on a level.
+       * @return Whether all coarse solves converged.
+       * @throw MathError On the finest level, if any coarse solve did not converge.
+       */
+      bool mgc(LevelContext& levelContext, Domain& x, const Range& b);
 
       /**
        * @brief Apply pre smoothing on the current level.
@@ -300,7 +304,6 @@ namespace Dune
       std::size_t level;
       bool buildHierarchy_;
       bool symmetric;
-      bool coarsesolverconverged;
       typedef SeqSSOR<typename M::matrix_type,X,X> Smoother;
       typedef std::shared_ptr<Smoother> SmootherPointer;
       SmootherPointer coarseSmoother_;
@@ -313,7 +316,7 @@ namespace Dune
     : matrices_(amg.matrices_), solver_(amg.solver_),
       rhs_(), lhs_(), residual_(), scalarProduct_(amg.scalarProduct_),
       gamma_(amg.gamma_), preSteps_(amg.preSteps_), postSteps_(amg.postSteps_),
-      symmetric(amg.symmetric), coarsesolverconverged(amg.coarsesolverconverged),
+      symmetric(amg.symmetric),
       coarseSmoother_(amg.coarseSmoother_), verbosity_(amg.verbosity_)
     {}
 
@@ -324,7 +327,7 @@ namespace Dune
         rhs_(), lhs_(), residual_(), scalarProduct_(),
         gamma_(parms.getGamma()), preSteps_(parms.getNoPreSmoothSteps()),
         postSteps_(parms.getNoPostSmoothSteps()), buildHierarchy_(false),
-        symmetric(symmetric_), coarsesolverconverged(true),
+        symmetric(symmetric_),
         coarseSmoother_(), verbosity_(parms.debugLevel())
     {
       if(preSteps_>1||postSteps_>1)
@@ -346,7 +349,7 @@ namespace Dune
       : solver_(), rhs_(), lhs_(), residual_(), scalarProduct_(), gamma_(parms.getGamma()),
         preSteps_(parms.getNoPreSmoothSteps()), postSteps_(parms.getNoPostSmoothSteps()),
         buildHierarchy_(true),
-        symmetric(symmetric_), coarsesolverconverged(true),
+        symmetric(symmetric_),
         coarseSmoother_(), verbosity_(criterion.debugLevel())
     {
       if(preSteps_>1||postSteps_>1)
@@ -663,7 +666,8 @@ namespace Dune
     }
 
     template<class M, class X, class PI, class A>
-    void FastAMG<M,X,PI,A>::mgc(LevelContext& levelContext, Domain& v, const Range& b){
+    bool FastAMG<M,X,PI,A>::mgc(LevelContext& levelContext, Domain& v, const Range& b){
+      bool converged = true;
 
       if(levelContext.matrix == matrices_->matrices().coarsest() && levels()==maxlevels()) {
         // Solve directly
@@ -686,8 +690,7 @@ namespace Dune
 
         // printvector(std::cout, *lhs, "coarse level update", "u", 10, 10, 10);
         // printvector(std::cout, *rhs, "coarse level rhs", "rhs", 10, 10, 10);
-        if (!res.converged)
-          coarsesolverconverged = false;
+        converged = res.converged;
       }else{
         // presmoothing
         presmooth(levelContext, v, b);
@@ -699,7 +702,7 @@ namespace Dune
         if(processNextLevel) {
           // next level
           for(std::size_t i=0; i<gamma_; i++)
-            mgc(levelContext, *levelContext.lhs, *levelContext.rhs);
+            converged &= mgc(levelContext, *levelContext.lhs, *levelContext.rhs);
         }
 
         moveToFineLevel(levelContext, processNextLevel, v);
@@ -708,13 +711,15 @@ namespace Dune
 #endif
 
         if(levelContext.matrix == matrices_->matrices().finest()) {
-          coarsesolverconverged = matrices_->parallelInformation().finest()->communicator().prod(coarsesolverconverged);
-          if(!coarsesolverconverged)
+          // Only here all processes take part, so that all of them throw together.
+          converged = matrices_->parallelInformation().finest()->communicator().prod(converged);
+          if(!converged)
             DUNE_THROW(MathError, "Coarse solver did not converge");
         }
 
         postsmooth(levelContext, v, b);
       }
+      return converged;
     }
 
 
