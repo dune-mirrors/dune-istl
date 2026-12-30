@@ -134,9 +134,11 @@ namespace Dune{
                        std::shared_ptr<Preconditioner<typename Operator::domain_type, typename Operator::range_type>> prec = nullptr)
   {
     if(prec){
+      // The factory lives until the end of the program, so it must not own the preconditioner.
+      // Here, prec keeps it alive until the solver has its own pointer.
       PreconditionerFactory<Operator>::instance().define("__passed at runtime__",
-                                                         [=](auto...){
-                                                           return prec;
+                                                         [weakPrec = std::weak_ptr(prec)](auto...){
+                                                           return weakPrec.lock();
                                                          });
       ParameterTree config_tmp = config;
       config_tmp.sub("preconditioner")["type"] = std::string("__passed at runtime__");

@@ -49,6 +49,45 @@ struct MatrixBlock<Dune::FieldVector<T,n>>{
 };
 using Matrix = Dune::BCRSMatrix<typename MatrixBlock<@BLOCK@>::type>;
 
+/** Check that the factory, which lives until the end of the program, does not keep a given preconditioner. */
+void testGivenPreconditioner()
+{
+  using Operator = Dune::MatrixAdapter<Matrix, Vector, Vector>;
+  Matrix mat;
+  setupLaplacian(mat, 5);
+  auto op = std::make_shared<Operator>(mat);
+  Dune::ParameterTree config;
+  config["type"] = "cgsolver";
+  config["verbose"] = "0";
+  config["maxit"] = "10";
+  config["reduction"] = "1e-5";
+  std::shared_ptr<Dune::Preconditioner<Vector, Vector>> prec = std::make_shared<Dune::Richardson<Vector, Vector>>();
+  const std::weak_ptr<Dune::Preconditioner<Vector, Vector>> observer = prec;
+  auto solver = getSolverFromFactory(op, config, prec);
+  prec.reset();
+  if(observer.expired())
+    DUNE_THROW(Dune::Exception, "The solver has to keep its preconditioner!");
+  solver.reset();
+  if(!observer.expired())
+    DUNE_THROW(Dune::Exception, "The solver factory keeps the preconditioner of a deleted solver!");
+
+  // The same if the solver cannot be constructed.
+  prec = std::make_shared<Dune::Richardson<Vector, Vector>>();
+  const std::weak_ptr<Dune::Preconditioner<Vector, Vector>> unused = prec;
+  config["type"] = "unknown solver";
+  bool thrown = false;
+  try{
+    getSolverFromFactory(op, config, prec);
+  }catch(const Dune::Exception&){
+    thrown = true;
+  }
+  if(!thrown)
+    DUNE_THROW(Dune::Exception, "An unknown solver type has to be reported!");
+  prec.reset();
+  if(!unused.expired())
+    DUNE_THROW(Dune::Exception, "The solver factory keeps the preconditioner after an exception!");
+}
+
 template<class Comm>
 void testSeq(const Dune::ParameterTree& config, Comm c){
   if(c.rank() == 0){
@@ -179,6 +218,8 @@ int main(int argc, char** argv){
   using Communication = Dune::OwnerOverlapCopyCommunication<int>;
   Dune::initSolverFactories<Dune::OverlappingSchwarzOperator<Matrix,Vector,Vector,Communication>>();
   Dune::initSolverFactories<Dune::NonoverlappingSchwarzOperator<Matrix,Vector,Vector,Communication>>();
+
+  testGivenPreconditioner();
 
   std::cout << std::endl << " Testing sequential tests... " << std::endl;
   testSeq(config.sub("sequential"), mpihelper.getCommunication());
