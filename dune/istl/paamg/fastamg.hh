@@ -248,6 +248,13 @@ namespace Dune
       void presmooth(LevelContext& levelContext, Domain& x, const Range& b);
 
       /**
+       * @brief Solve the rows of the finest level without off-diagonal entries.
+       * @param[in,out] x The initial guess. Only the entries of these rows change, on each process by itself.
+       * @param b The right hand side.
+       */
+      void presolveDirichletRows(Domain& x, const Range& b) const;
+
+      /**
        * @brief Apply post smoothing on the current level.
        * @param levelContext The context with the iterators for the level.
        * @param x The left hand side at the current level.
@@ -306,6 +313,8 @@ namespace Dune
       SmootherPointer coarseSmoother_;
       /** @brief The verbosity level. */
       std::size_t verbosity_;
+      /** @brief Whether pre() solves the rows without off-diagonal entries. */
+      bool dirichletPresolve_;
     };
 
     template<class M, class X, class PI, class A>
@@ -314,7 +323,8 @@ namespace Dune
       rhs_(), lhs_(), residual_(), scalarProduct_(amg.scalarProduct_),
       gamma_(amg.gamma_), preSteps_(amg.preSteps_), postSteps_(amg.postSteps_),
       symmetric(amg.symmetric), coarsesolverconverged(amg.coarsesolverconverged),
-      coarseSmoother_(amg.coarseSmoother_), verbosity_(amg.verbosity_)
+      coarseSmoother_(amg.coarseSmoother_), verbosity_(amg.verbosity_),
+      dirichletPresolve_(amg.dirichletPresolve_)
     {}
 
     template<class M, class X, class PI, class A>
@@ -325,7 +335,8 @@ namespace Dune
         gamma_(parms.getGamma()), preSteps_(parms.getNoPreSmoothSteps()),
         postSteps_(parms.getNoPostSmoothSteps()), buildHierarchy_(false),
         symmetric(symmetric_), coarsesolverconverged(true),
-        coarseSmoother_(), verbosity_(parms.debugLevel())
+        coarseSmoother_(), verbosity_(parms.debugLevel()),
+        dirichletPresolve_(parms.getDirichletPresolve())
     {
       if(preSteps_>1||postSteps_>1)
       {
@@ -347,7 +358,8 @@ namespace Dune
         preSteps_(parms.getNoPreSmoothSteps()), postSteps_(parms.getNoPostSmoothSteps()),
         buildHierarchy_(true),
         symmetric(symmetric_), coarsesolverconverged(true),
-        coarseSmoother_(), verbosity_(criterion.debugLevel())
+        coarseSmoother_(), verbosity_(criterion.debugLevel()),
+        dirichletPresolve_(parms.getDirichletPresolve())
     {
       if(preSteps_>1||postSteps_>1)
       {
@@ -447,9 +459,9 @@ namespace Dune
 
 
     template<class M, class X, class PI, class A>
-    void FastAMG<M,X,PI,A>::pre(Domain& x, Range& b)
+    void FastAMG<M,X,PI,A>::presolveDirichletRows(Domain& x, const Range& b) const
     {
-      Timer watch, watch1;
+      Timer watch;
       // Detect Matrix rows where all offdiagonal entries are
       // zero and set x such that  A_dd*x_d=b_d
       // Thus users can be more careless when setting up their linear
@@ -484,8 +496,15 @@ namespace Dune
         }
       }
       if (verbosity_>0)
-        std::cout<<" Preprocessing Dirichlet took "<<watch1.elapsed()<<std::endl;
-      watch1.reset();
+        std::cout<<" Preprocessing Dirichlet took "<<watch.elapsed()<<std::endl;
+    }
+
+    template<class M, class X, class PI, class A>
+    void FastAMG<M,X,PI,A>::pre(Domain& x, Range& b)
+    {
+      if(dirichletPresolve_)
+        presolveDirichletRows(x,b);
+
       // No smoother to make x consistent! Do it by hand
       matrices_->parallelInformation().coarsest()->copyOwnerToAll(x,x);
       rhs_ = std::make_shared<Hierarchy<Range,A>>(std::make_shared<Range>(b));

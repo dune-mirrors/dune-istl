@@ -155,6 +155,7 @@ namespace Dune
          gamma                     | 1 for V-cycle, 2 for W-cycle.
          preSteps                  | Number of presmoothing steps.
          postSteps                 | Number of postsmoothing steps.
+         dirichletPresolve         | Whether pre() solves rows without off-diagonal entries directly. default=true.
          verbosity                 | Output verbosity. default=2.
          criterionSymmetric        | If true use SymmetricCriterion (default), else UnSymmetricCriterion
          strengthMeasure           | What conversion to use to convert a matrix block
@@ -322,6 +323,13 @@ namespace Dune
       void additiveMgc();
 
       /**
+       * @brief Solve the rows of the finest level without off-diagonal entries.
+       * @param[in,out] x The initial guess. Only the entries of these rows change; it is consistent afterwards.
+       * @param b The right hand side.
+       */
+      void presolveDirichletRows(Domain& x, const Range& b) const;
+
+      /**
        * @brief Move the iterators to the finer level
        * @param levelContext the iterators of the current level.
        * @param processedFineLevel Whether the process computed on
@@ -373,6 +381,8 @@ namespace Dune
       SolverCategory::Category category_;
       /** @brief The verbosity level. */
       std::size_t verbosity_;
+      /** @brief Whether pre() solves the rows without off-diagonal entries. */
+      bool dirichletPresolve_;
 
       struct ToLower
       {
@@ -400,7 +410,8 @@ namespace Dune
       additive(amg.additive), coarsesolverconverged(amg.coarsesolverconverged),
       coarseSmoother_(amg.coarseSmoother_),
       category_(amg.category_),
-      verbosity_(amg.verbosity_)
+      verbosity_(amg.verbosity_),
+      dirichletPresolve_(amg.dirichletPresolve_)
     {}
 
     template<class M, class X, class S, class PI, class A>
@@ -416,7 +427,8 @@ namespace Dune
         coarseSmoother_(),
 // #warning should category be retrieved from matrices?
         category_(SolverCategory::category(*smoothers_->coarsest())),
-        verbosity_(parms.debugLevel())
+        verbosity_(parms.debugLevel()),
+        dirichletPresolve_(parms.getDirichletPresolve())
     {
       assert(matrices_->isBuilt());
 
@@ -438,7 +450,8 @@ namespace Dune
         additive(criterion.getAdditive()), coarsesolverconverged(true),
         coarseSmoother_(),
         category_(SolverCategory::category(pinfo)),
-        verbosity_(criterion.debugLevel())
+        verbosity_(criterion.debugLevel()),
+        dirichletPresolve_(criterion.getDirichletPresolve())
     {
       if(SolverCategory::category(matrix) != SolverCategory::category(pinfo))
         DUNE_THROW(InvalidSolverCategory, "Matrix and Communication must have the same SolverCategory!");
@@ -613,6 +626,10 @@ namespace Dune
       if (configuration.hasKey ("postSteps"))
         criterion.setNoPostSmoothSteps (configuration.get<std::size_t> ("postSteps"));
       postSteps_ = criterion.getNoPostSmoothSteps ();
+
+      if (configuration.hasKey ("dirichletPresolve"))
+        criterion.setDirichletPresolve (configuration.get<bool> ("dirichletPresolve"));
+      dirichletPresolve_ = criterion.getDirichletPresolve ();
 
       verbosity_ = configuration.get("verbosity", 0);
       criterion.setDebugLevel (verbosity_);
@@ -799,7 +816,7 @@ namespace Dune
 
 
     template<class M, class X, class S, class PI, class A>
-    void AMG<M,X,S,PI,A>::pre(Domain& x, Range& b)
+    void AMG<M,X,S,PI,A>::presolveDirichletRows(Domain& x, const Range& b) const
     {
       // Detect Matrix rows where all offdiagonal entries are
       // zero and set x such that  A_dd*x_d=b_d
@@ -833,6 +850,15 @@ namespace Dune
           Impl::asMatrix(diagonal).solve(xEntry, bEntry);
         }
       }
+      // Each process solved its own rows, and not every smoother makes x consistent in pre().
+      matrices_->parallelInformation().finest()->copyOwnerToAll(x,x);
+    }
+
+    template<class M, class X, class S, class PI, class A>
+    void AMG<M,X,S,PI,A>::pre(Domain& x, Range& b)
+    {
+      if(dirichletPresolve_)
+        presolveDirichletRows(x,b);
 
       if(smoothers_->levels()>0)
         smoothers_->finest()->pre(x,b);

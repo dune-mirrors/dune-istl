@@ -504,6 +504,28 @@ namespace Dune
       }
 
       /**
+       * @brief Set whether pre() solves the rows without off-diagonal entries directly.
+       *
+       * Such rows typically come from Dirichlet conditions. Solving them in pre() helps if the initial
+       * guess does not satisfy the conditions and the smoother does not solve such rows exactly. If it
+       * does, or if the initial guess is correct, this only costs a loop over the matrix. The default is true.
+       * @param presolve False to leave the initial guess as it is.
+       * @warning In parallel the value has to be the same on all processes.
+       */
+      void setDirichletPresolve(bool presolve)
+      {
+        dirichletPresolve_=presolve;
+      }
+
+      /**
+       * @brief Get whether pre() solves the rows without off-diagonal entries directly.
+       */
+      bool getDirichletPresolve() const
+      {
+        return dirichletPresolve_;
+      }
+
+      /**
        * @brief Constructor
        * @param maxLevel The maximum number of levels allowed in the matrix hierarchy (default: 100).
        * @param coarsenTarget If the number of nodes in the matrix is below this threshold the
@@ -525,6 +547,7 @@ namespace Dune
       std::size_t postSmoothSteps_;
       std::size_t gamma_;
       bool additive_;
+      bool dirichletPresolve_ = true;
     };
 
   } //namespace AMG

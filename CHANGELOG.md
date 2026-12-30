@@ -23,6 +23,11 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 - Add experimental replacement for `BCRSMatrix` and `Matrix` in the `Experimental` namespace.
 
+- `AMG`, `KAMG` and `FastAMG` can skip the direct solve of rows without off-diagonal entries in `pre()`:
+  use `Parameters::setDirichletPresolve(false)`, or `dirichletPresolve = false` in the `ParameterTree` of
+  `AMG`. The default is unchanged. After this solve, `AMG` now makes the initial guess consistent
+  between processes itself instead of relying on the smoother.
+
 - Added user ordering options for the `UMFPack` solver.
 
 - Fix memory leak when redistributing a parallel matrices.
