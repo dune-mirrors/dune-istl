@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 // -*- tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 2 -*-
 // vi: set et ts=4 sw=2 sts=2:
+#include <algorithm>
 #include <iostream>
 
 #include <dune/common/fmatrix.hh>
@@ -201,6 +202,107 @@ TestSuite runUMFPackMultitype2x2(std::size_t N)
 }
 
 
+// updateMatrix() has to follow the matrix, whether or not its pattern changed.
+template<typename Matrix, typename Vector>
+TestSuite runUMFPackUpdateMatrix(std::size_t N)
+{
+  TestSuite t;
+
+  auto checkSolve = [&](auto& solver, const Matrix& mat, const std::string& label) {
+    Vector b(mat.N()), x(mat.N());
+    b = 1;
+    x = 0;
+    auto rhs = b;
+    Dune::InverseOperatorResult res;
+    solver.apply(x, rhs, res);
+    const auto norm = b.two_norm();
+    mat.mmv(x, b);
+    t.check(b.two_norm()/norm < 1e-11)
+      << "UMFPack::updateMatrix (" << label << "): relative residual is too large: " << b.two_norm()/norm;
+  };
+
+  Matrix mat;
+  setupLaplacian(mat, N, 100.0);
+  Dune::UMFPack<Matrix, Vector, Vector> solver(mat);
+
+  // Same pattern, new unsymmetric values: the symbolic analysis is kept.
+  for (int round = 1; round <= 3; ++round) {
+    for (auto row = mat.begin(); row != mat.end(); ++row)
+      for (auto col = row->begin(); col != row->end(); ++col)
+        *col *= 1.0 + 0.1*((round*row.index() + 3*col.index()) % 7);
+    solver.updateMatrix(mat);
+    checkSolve(solver, mat, "same pattern");
+  }
+
+  // Other size, hence other pattern: falls back to setMatrix().
+  Matrix smaller;
+  setupLaplacian(smaller, N/2, 100.0);
+  solver.updateMatrix(smaller);
+  checkSolve(solver, smaller, "smaller matrix");
+
+  // Same size and number of nonzeros, other pattern: one off-diagonal entry moved.
+  auto bidiagonal = [](std::size_t n, std::size_t lastCol) {
+    Matrix m(n, n, 2*n-1, Matrix::row_wise);
+    for (auto row = m.createbegin(); row != m.createend(); ++row) {
+      if (row.index() > 0)
+        row.insert(row.index() == n-1 ? lastCol : row.index()-1);
+      row.insert(row.index());
+    }
+    for (auto row = m.begin(); row != m.end(); ++row)
+      for (auto col = row->begin(); col != row->end(); ++col)
+        *col = (row.index() == col.index()) ? 4.0 : -1.0;
+    return m;
+  };
+  const Matrix first = bidiagonal(10, 8), moved = bidiagonal(10, 0);
+  solver.setMatrix(first);
+  solver.updateMatrix(moved);
+  checkSolve(solver, moved, "moved entry");
+
+  // With ignored rows and columns: same result as setMatrix() with the same bit vector.
+  Dune::BlockVector<int> ignore(mat.N());
+  for (std::size_t i = 0; i < ignore.size(); ++i)
+    ignore[i] = (i % 3 == 0);
+  auto checkIgnore = [&](const std::string& label) {
+    const std::size_t active = std::count(ignore.begin(), ignore.end(), 0);
+    auto solve = [&](auto& s) {
+      Vector x(active), b(active);
+      x = 0;
+      b = 1;
+      Dune::InverseOperatorResult res;
+      s.apply(x, b, res);
+      return x;
+    };
+    solver.updateMatrix(mat, ignore);
+    Dune::UMFPack<Matrix, Vector, Vector> expected;
+    expected.setMatrix(mat, ignore);
+    auto difference = solve(solver);
+    const auto reference = solve(expected);
+    difference -= reference;
+    t.check(difference.two_norm() < 1e-11*reference.two_norm())
+      << "UMFPack::updateMatrix with bit vector (" << label << "): differs from setMatrix";
+  };
+  checkIgnore("first use");
+  for (auto row = mat.begin(); row != mat.end(); ++row)
+    (*row)[row.index()] *= 1.0 + 0.1*(row.index() % 7);
+  checkIgnore("new values");
+  for (std::size_t i = 0; i < ignore.size(); ++i)
+    ignore[i] = (i % 4 == 0);
+  checkIgnore("other bit vector");
+  ignore = 0;
+  checkIgnore("nothing ignored");
+  checkSolve(solver, mat, "bit vector that ignores nothing");
+  solver.updateMatrix(mat);
+  checkSolve(solver, mat, "no bit vector any more");
+
+  // No matrix set before.
+  Dune::UMFPack<Matrix, Vector, Vector> empty;
+  empty.updateMatrix(mat);
+  checkSolve(empty, mat, "first matrix");
+
+  return t;
+}
+
+
 template<typename Matrix, typename Vector>
 TestSuite runUMFPackWithConfig(std::size_t N)
 {
@@ -302,6 +404,12 @@ int main(int argc, char** argv) try
     using BitVector = Dune::BlockVector<Dune::FieldVector<int,2> >;
     t.subTest(runUMFPack<Matrix,Vector,BitVector>(N));
   }
+
+  // ------------------------------------------------------------------------------
+  std::cout<<"testing updateMatrix for N="<<N<<std::endl;
+  t.subTest(runUMFPackUpdateMatrix<Dune::BCRSMatrix<double>, Dune::BlockVector<double> >(N));
+  t.subTest(runUMFPackUpdateMatrix<Dune::BCRSMatrix<Dune::FieldMatrix<double,1,1> >,
+                                   Dune::BlockVector<Dune::FieldVector<double,1> > >(N));
 
   // test with different vector type
   std::cout<<"testing for UMFPack with a different vector"<<std::endl;

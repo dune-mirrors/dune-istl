@@ -7,8 +7,12 @@
 
 #if HAVE_SUITESPARSE_UMFPACK || defined DOXYGEN
 
+#include<algorithm>
 #include<complex>
+#include<numeric>
 #include<type_traits>
+#include<utility>
+#include<vector>
 
 #include<umfpack.h>
 
@@ -214,6 +218,7 @@ namespace Dune {
     using T = typename M::field_type;
 
     public:
+    //! The type of the indices passed to UMFPACK. Numbers of rows, columns and entries are std::size_t.
     using size_type = SuiteSparse_long;
 
     /** @brief The matrix type. */
@@ -514,56 +519,13 @@ namespace Dune {
       if (umfpackMatrix_.N() + umfpackMatrix_.M() + umfpackMatrix_.nonzeroes() != 0)
         umfpackMatrix_.free();
 
-      constexpr bool useBitVector = not std::is_same_v<BitVector,Impl::NoBitVector>;
+      const auto activeIndices = computeActiveIndices(bitVector);
+      std::size_t nonZeros = 0;
 
-      // use a dynamic flat vector for the bitset
-      std::vector<bool> flatBitVector;
-      // and a mapping from the compressed indices
-      std::vector<size_type> subIndices;
-
-      [[maybe_unused]] int numberOfIgnoredDofs = 0;
-      int nonZeros = 0;
-
-      if constexpr ( useBitVector )
-      {
-        auto flatSize = flatVectorForEach(bitVector, [](auto&&, auto&&){});
-        flatBitVector.resize(flatSize);
-
-        flatVectorForEach(bitVector, [&](auto&& entry, auto&& offset)
-        {
-          flatBitVector[ offset ] = entry;
-          if ( entry )
-          {
-            numberOfIgnoredDofs++;
-          }
-        });
-      }
-
-      // compute the flat dimension and the number of nonzeros of the matrix
-      auto [flatRows,flatCols] = flatMatrixForEach( matrix, [&](auto&& /*entry*/, auto&& row, auto&& col){
-        // do not count ignored entries
-        if constexpr ( useBitVector )
-          if ( flatBitVector[row] or flatBitVector[col] )
-            return;
-
+      // compute the flat dimension and the number of nonzeros of the matrix, without ignored entries
+      auto [flatRows,flatCols] = forEachActiveEntry(matrix, activeIndices, [&](auto&& /*entry*/, auto&& /*row*/, auto&& /*col*/){
         nonZeros++;
       });
-
-      if constexpr ( useBitVector )
-      {
-        // use the original flatRows!
-        subIndices.resize(flatRows,std::numeric_limits<std::size_t>::max());
-
-        size_type subIndexCounter = 0;
-        for ( size_type i=0; i<size_type(flatRows); i++ )
-          if ( not  flatBitVector[ i ] )
-            subIndices[ i ] = subIndexCounter++;
-
-        // update the original matrix size
-        flatRows -= numberOfIgnoredDofs;
-        flatCols -= numberOfIgnoredDofs;
-      }
-
 
       umfpackMatrix_.setSize(flatRows,flatCols);
       umfpackMatrix_.Nnz_ = nonZeros;
@@ -573,49 +535,24 @@ namespace Dune {
       umfpackMatrix_.rowindex = new size_type[nonZeros];
       umfpackMatrix_.values   = new T[nonZeros];
 
-      for ( size_type i=0; i<size_type(flatCols+1); i++ )
-      {
-        umfpackMatrix_.colstart[i] = 0;
-      }
+      std::fill_n(umfpackMatrix_.colstart, flatCols+1, 0);
 
       // at first, we need to compute the column start indices
       // therefore, we count all entries in each column and in the end we accumulate everything
-      flatMatrixForEach(matrix, [&](auto&& /*entry*/, auto&& flatRowIndex, auto&& flatColIndex)
+      forEachActiveEntry(matrix, activeIndices, [&](auto&& /*entry*/, auto&& /*rowIdx*/, auto&& colIdx)
       {
-        // do nothing if entry is excluded
-        if constexpr ( useBitVector )
-          if ( flatBitVector[flatRowIndex] or flatBitVector[flatColIndex] )
-            return;
-
-        // pick compressed or uncompressed index
-        // compiler will hopefully do some constexpr optimization here
-        auto colIdx = useBitVector ? subIndices[flatColIndex] : flatColIndex;
-
         umfpackMatrix_.colstart[colIdx+1]++;
       });
 
-      // now accumulate
-      for ( size_type i=0; i<(size_type)flatCols; i++ )
-      {
-        umfpackMatrix_.colstart[i+1] += umfpackMatrix_.colstart[i];
-      }
+      // now accumulate: colstart[0] is zero and colstart[i+1] holds the size of column i
+      std::inclusive_scan(umfpackMatrix_.colstart, umfpackMatrix_.colstart+flatCols+1, umfpackMatrix_.colstart);
 
       // we need a compressed position counter in each column
       std::vector<size_type> colPosition(flatCols,0);
 
       // now we can set the entries: the procedure below works with both row- or column major index ordering
-      flatMatrixForEach(matrix, [&](auto&& entry, auto&& flatRowIndex, auto&& flatColIndex)
+      forEachActiveEntry(matrix, activeIndices, [&](auto&& entry, auto&& rowIdx, auto&& colIdx)
       {
-        // do nothing if entry is excluded
-        if constexpr ( useBitVector )
-          if ( flatBitVector[flatRowIndex] or flatBitVector[flatColIndex] )
-            return;
-
-        // pick compressed or uncompressed index
-        // compiler will hopefully do some constexpr optimization here
-        auto rowIdx = useBitVector ? subIndices[flatRowIndex] : flatRowIndex;
-        auto colIdx = useBitVector ? subIndices[flatColIndex] : flatColIndex;
-
         // the start index of each column is already fixed
         auto colStart = umfpackMatrix_.colstart[colIdx];
         // get the current number of picked elements in this column
@@ -628,6 +565,33 @@ namespace Dune {
       });
 
       decompose();
+    }
+
+    /** @brief Replace the matrix, reusing the symbolic analysis if the sparsity pattern is unchanged.
+     *
+     * Gives the same solver as setMatrix(matrix, bitVector), up to rounding, but skips the
+     * fill-reducing ordering and symbolic analysis when the pattern of `matrix`, without the
+     * ignored rows and columns, equals the one set before. Otherwise it falls back to setMatrix().
+     *
+     * \param matrix The new matrix.
+     * \param bitVector The rows and columns to ignore, as in setMatrix(). It is not remembered:
+     *        pass it again at every update, otherwise the whole matrix is used.
+     *
+     * @note Pivots are still chosen from the new values, so the result is as accurate as with
+     *       setMatrix(). But the ordering strategy is the one selected for the values of the last
+     *       full setMatrix(). If many diagonal entries have become zero since then, the
+     *       factorization can be much slower and denser; use setMatrix() in that case.
+     */
+    template<class BitVector = Impl::NoBitVector>
+    void updateMatrix(const Matrix& matrix, const BitVector& bitVector = {})
+    {
+      if (matrixIsLoaded_ or not replaceValues(matrix, bitVector)) {
+        setMatrix(matrix, bitVector);
+        return;
+      }
+      Caller::free_numeric(&UMF_Numeric);
+      if (factorizeNumeric() < 0) // e.g. out of memory: start from scratch
+        setMatrix(matrix, bitVector);
     }
 
     // Keep legacy version using a set of scalar indices
@@ -644,7 +608,7 @@ namespace Dune {
 
       umfpackMatrix_.setSize(rowIndexSet.size()*MatrixDimension<Matrix>::rowdim(_mat) / _mat.N(),
                              rowIndexSet.size()*MatrixDimension<Matrix>::coldim(_mat) / _mat.M());
-      ISTL::Impl::BCCSMatrixInitializer<Matrix, SuiteSparse_long> initializer(umfpackMatrix_);
+      ISTL::Impl::BCCSMatrixInitializer<Matrix, size_type> initializer(umfpackMatrix_);
 
       copyToBCCSMatrix(initializer, ISTL::Impl::MatrixRowSubset<Matrix,std::set<typename Matrix::size_type> >(_mat,rowIndexSet));
 
@@ -712,18 +676,111 @@ namespace Dune {
     friend class SeqOverlappingSchwarz;
     friend struct SeqOverlappingSchwarzAssemblerHelper<UMFPack<Matrix,X,Y>,true>;
 
+    /** @brief Number the rows/columns that are not ignored consecutively.
+     *
+     * @return For each flat index the compressed one, or -1 if it is ignored.
+     *         Empty if nothing is ignored, so that no index has to be looked up.
+     */
+    template<class BitVector>
+    static std::vector<size_type> computeActiveIndices(const BitVector& bitVector)
+    {
+      std::vector<size_type> activeIndices;
+      if constexpr (not std::is_same_v<BitVector,Impl::NoBitVector>)
+      {
+        // The first traversal only counts the entries, to allocate the memory once.
+        activeIndices.reserve(flatVectorForEach(bitVector, [](auto&&, auto&&){}));
+        size_type active = 0;
+        flatVectorForEach(bitVector, [&](auto&& ignored, auto&& /*offset*/)
+        {
+          activeIndices.push_back(ignored ? size_type(-1) : active++);
+        });
+        if (static_cast<std::size_t>(active) == activeIndices.size())
+          return {};
+      }
+      return activeIndices;
+    }
+
+    /** @brief Call f(entry, row, col) for each scalar entry that is not ignored, with compressed indices.
+     *
+     * @param activeIndices The result of computeActiveIndices(). If empty, no entry is ignored.
+     * @return The number of rows and columns that are not ignored.
+     */
+    template<class F>
+    static std::pair<std::size_t,std::size_t>
+    forEachActiveEntry(const Matrix& matrix, const std::vector<size_type>& activeIndices, F&& f)
+    {
+      if (activeIndices.empty())
+        return flatMatrixForEach(matrix, f);
+
+      auto [flatRows, flatCols] = flatMatrixForEach(matrix, [&](auto&& entry, auto&& row, auto&& col)
+      {
+        if (activeIndices[row] >= 0 and activeIndices[col] >= 0)
+          f(entry, activeIndices[row], activeIndices[col]);
+      });
+      const std::size_t ignored = std::count(activeIndices.begin(), activeIndices.end(), size_type(-1));
+      return {flatRows - ignored, flatCols - ignored};
+    }
+
+    /** @brief Copy the values of `matrix` that are not ignored into the column compressed copy.
+     *
+     * @return false if the pattern of `matrix` differs from the stored one. The stored
+     *         values are then partly overwritten, and setMatrix() has to follow.
+     */
+    template<class BitVector>
+    bool replaceValues(const Matrix& matrix, const BitVector& bitVector)
+    {
+      const auto nonZeros = umfpackMatrix_.nonzeroes();
+      if (nonZeros == 0)
+        return false;
+
+      const size_type* colStart = umfpackMatrix_.getColStart();
+      const size_type* rowIndex = umfpackMatrix_.getRowIndex();
+      T* values = umfpackMatrix_.getValues();
+      const std::size_t cols = umfpackMatrix_.M();
+
+      // position[col] is where the next entry of column col goes, starting at the column's begin.
+      // Same traversal as in setMatrix(), so entry k of a column lands in the same place.
+      std::vector<size_type> position(colStart, colStart + cols);
+      std::size_t count = 0;
+      bool samePattern = true;
+      auto [flatRows, flatCols] = forEachActiveEntry(matrix, computeActiveIndices(bitVector), [&](auto&& entry, auto&& row, auto&& col)
+      {
+        // The pattern differs if the column does not exist, is already full, or expects another row.
+        // Keep this order: each test makes the array access of the next one valid.
+        if (not samePattern or std::size_t(col) >= cols
+            or position[col] == colStart[col+1] or rowIndex[position[col]] != size_type(row)) {
+          samePattern = false;
+          return;
+        }
+        values[position[col]++] = entry;
+        ++count;
+      });
+      // The count detects entries that are missing in the new matrix.
+      return samePattern and count == nonZeros
+             and flatRows == umfpackMatrix_.N() and flatCols == umfpackMatrix_.M();
+    }
+
     /** @brief computes the LU Decomposition */
     void decompose()
     {
       double UMF_Decomposition_Info[UMFPACK_INFO];
-      Caller::symbolic(static_cast<SuiteSparse_long>(umfpackMatrix_.N()),
-                       static_cast<SuiteSparse_long>(umfpackMatrix_.N()),
+      Caller::symbolic(static_cast<size_type>(umfpackMatrix_.N()),
+                       static_cast<size_type>(umfpackMatrix_.N()),
                        umfpackMatrix_.getColStart(),
                        umfpackMatrix_.getRowIndex(),
                        reinterpret_cast<double*>(umfpackMatrix_.getValues()),
                        &UMF_Symbolic,
                        UMF_Control,
                        UMF_Decomposition_Info);
+      factorizeNumeric();
+    }
+
+    /** @brief Numeric factorization, using the existing symbolic one.
+     * @return The UMFPACK status: 0 is success, positive a warning, negative an error.
+     */
+    int factorizeNumeric()
+    {
+      double UMF_Decomposition_Info[UMFPACK_INFO];
       Caller::numeric(umfpackMatrix_.getColStart(),
                       umfpackMatrix_.getRowIndex(),
                       reinterpret_cast<double*>(umfpackMatrix_.getValues()),
@@ -745,6 +802,7 @@ namespace Dune {
       {
         Caller::report_info(UMF_Control,UMF_Decomposition_Info);
       }
+      return static_cast<int>(UMF_Decomposition_Info[UMFPACK_STATUS]);
     }
 
     void printOnApply(double* UMF_Info)

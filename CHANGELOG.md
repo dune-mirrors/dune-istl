@@ -25,6 +25,9 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
 
 - Added user ordering options for the `UMFPack` solver.
 
+- Added `UMFPack::updateMatrix(matrix)`, which reuses the symbolic analysis when only the values
+  of the matrix changed.
+
 - Fix memory leak when redistributing a parallel matrices.
 
 - Fix handling of reduction in GMRes implementations
