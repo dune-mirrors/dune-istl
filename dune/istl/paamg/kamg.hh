@@ -94,7 +94,7 @@ namespace Dune
        */
       InverseOperator<Domain,Range>* coarseSolver()
       {
-        return coarseSolver_;
+        return coarseSolver_.get();
       }
 
       /**
